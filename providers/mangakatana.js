@@ -44,6 +44,25 @@ function proxyMkImage(rawUrl) {
 
 function buildFallbackQueries(rawQuery) {
   const cleaned = String(rawQuery || '').trim();
+  const candidates = [];
+  const seen = new Set([cleaned.toLowerCase()]);
+
+  const addCand = (q) => {
+    const s = String(q || '').replace(/[:×]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (s.length >= 4 && !seen.has(s.toLowerCase())) {
+      seen.add(s.toLowerCase());
+      candidates.push(s);
+    }
+  };
+
+  // 1. Colon-stripped full query (e.g. "Boruto: Naruto Next Generations" -> "Boruto Naruto Next Generations")
+  if (/[:×]/.test(cleaned)) {
+    addCand(cleaned.replace(/[:×]/g, ' '));
+    // Also try segments before & after colon (e.g. "Demon Slayer: Kimetsu no Yaiba" -> "Kimetsu no Yaiba", "Boruto")
+    const parts = cleaned.split(':').map((p) => p.trim()).filter((p) => p.length >= 4);
+    for (const part of parts) addCand(part);
+  }
+
   const tokens = cleaned
     .replace(/['’`][a-z]+/gi, '')
     .replace(/[^a-zA-Z0-9\s-]/g, ' ')
@@ -51,22 +70,11 @@ function buildFallbackQueries(rawQuery) {
     .map((w) => w.trim())
     .filter((w) => w.length >= 3 && !MK_STOP_WORDS.has(w.toLowerCase()));
 
-  const candidates = [];
-  const seen = new Set([cleaned.toLowerCase()]);
-
   if (tokens.length >= 3) {
-    const lastTwo = tokens.slice(-2).join(' ');
-    if (lastTwo.length >= 5 && !seen.has(lastTwo.toLowerCase())) {
-      seen.add(lastTwo.toLowerCase());
-      candidates.push(lastTwo);
-    }
-    const firstTwo = tokens.slice(0, 2).join(' ');
-    if (firstTwo.length >= 5 && !seen.has(firstTwo.toLowerCase())) {
-      seen.add(firstTwo.toLowerCase());
-      candidates.push(firstTwo);
-    }
+    addCand(tokens.slice(-2).join(' '));
+    addCand(tokens.slice(0, 2).join(' '));
   }
-  return candidates.slice(0, 2);
+  return candidates.slice(0, 3);
 }
 
 function extractSlugFromUrl(urlStr) {
