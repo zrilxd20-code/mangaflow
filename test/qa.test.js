@@ -895,6 +895,20 @@ async function runComprehensiveQA() {
       `Count: ${borutoCount}, Gaps: ${borutoGaps}`
     );
 
+    const rHealth = await fetch(`${baseUrl}/api/health`);
+    const jHealth = await rHealth.json();
+    assertTest(
+      'Production Healthcheck (/api/health) & VPS Readiness: Status OK + 4 Quad-Source Providers Aktif',
+      rHealth.status === 200 &&
+      jHealth.success === true &&
+      jHealth.status === 'ok' &&
+      Array.isArray(jHealth.providers) &&
+      jHealth.providers.includes('mangadex') &&
+      jHealth.providers.includes('mangakatana') &&
+      jHealth.providers.includes('mangapill') &&
+      jHealth.providers.includes('komiku')
+    );
+
   } catch (err) {
     console.error('  🔴 [ERROR] Terjadi kegagalan tak terduga selama QA:', err);
   } finally {

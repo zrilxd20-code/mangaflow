@@ -152,6 +152,19 @@ app.get('/robots.txt', (req, res) => {
   );
 });
 
+app.get('/api/health', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(200).json({
+    success: true,
+    status: 'ok',
+    version: '2.4.2',
+    uptimeSec: Math.round(process.uptime()),
+    storageMode: db.getStorageMode(),
+    isServerless,
+    providers: ['mangadex', 'mangakatana', 'mangapill', 'komiku']
+  });
+});
+
 app.get('/sitemap.xml', async (req, res) => {
   const host = getPublicBaseUrl(req);
   const pool = [
