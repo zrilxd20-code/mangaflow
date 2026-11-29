@@ -646,13 +646,33 @@ function findBestMangaPillMatch(targetManga, pillCandidates = []) {
   }
 
   const rawTitles = [targetManga.title, ...(targetManga.altTitles || [])].filter(Boolean);
-  const targetNorms = rawTitles.map(normalizeTitleForMatch).filter(Boolean);
+  const targetNorms = Array.from(new Set(rawTitles.map(normalizeTitleForMatch).filter(Boolean)));
   if (targetNorms.length === 0) return null;
 
-  // 1. Strict exact normalized match (or "<title> novel" label used by MangaPill for webtoons like Solo Leveling)
+  const targetCompacts = new Set(targetNorms.map((t) => t.replace(/\s+/g, '')).filter((s) => s.length >= 4));
+
+  // Colon-split segments (e.g. "Demon Slayer: Kimetsu no Yaiba" -> "demon slayer", "kimetsu no yaiba")
+  const colonSegmentNorms = new Set();
+  for (const rt of rawTitles) {
+    if (String(rt).includes(':')) {
+      for (const seg of String(rt).split(':')) {
+        const normSeg = normalizeTitleForMatch(seg);
+        if (normSeg && normSeg.length >= 5) {
+          colonSegmentNorms.add(normSeg);
+        }
+      }
+    }
+  }
+
+  // 1. Strict exact normalized match OR spaceless compact exact match (fixes "One-Punch Man" <-> "Onepunch-Man")
   for (const cand of pillCandidates) {
     const candNorm = normalizeTitleForMatch(cand.title);
-    if (candNorm && targetNorms.some((tNorm) => candNorm === tNorm || candNorm === `${tNorm} novel`)) {
+    const candCompact = candNorm.replace(/\s+/g, '');
+    if (
+      candNorm &&
+      (targetNorms.some((tNorm) => candNorm === tNorm || candNorm === `${tNorm} novel`) ||
+        (candCompact.length >= 4 && targetCompacts.has(candCompact)))
+    ) {
       return cand;
     }
   }
@@ -670,11 +690,20 @@ function findBestMangaPillMatch(targetManga, pillCandidates = []) {
     if (hasUnwantedSpinoffWord) continue;
     safeCandidates.push({ cand, candNorm });
 
+    // Exact match against colon-split segment (e.g. "Kimetsu no Yaiba" or "Boruto")
+    if (colonSegmentNorms.has(candNorm)) {
+      return cand;
+    }
+
     for (const tNorm of targetNorms) {
       if (tNorm.length < 6) continue;
-      if (tNorm.startsWith(candNorm + ' ') || candNorm.startsWith(tNorm + ' ')) {
+      if (
+        tNorm.startsWith(candNorm + ' ') ||
+        tNorm.endsWith(' ' + candNorm) ||
+        candNorm.startsWith(tNorm + ' ')
+      ) {
         const diffRatio = Math.min(tNorm.length, candNorm.length) / Math.max(tNorm.length, candNorm.length);
-        if (diffRatio >= 0.65) {
+        if (diffRatio >= 0.52) {
           return cand;
         }
       }
@@ -725,12 +754,13 @@ function doesChapterFeedNeedAutoFill(dexChapters = []) {
 
   const minCh = Math.min(...nums);
   const maxCh = Math.max(...nums);
-  if (minCh > 2) return true;
+  // Trigger auto-fill if Chapter 1 is missing OR even a single integer chapter is skipped
+  if (minCh > 1) return true;
 
   const maxInt = Math.floor(maxCh);
-  if (maxInt >= 5) {
+  if (maxInt >= 2) {
     const intSet = new Set(nums.filter((n) => n >= 1).map((n) => Math.floor(n)));
-    if (maxInt - intSet.size >= 3) {
+    if (maxInt - intSet.size >= 1) {
       return true;
     }
   }

@@ -844,6 +844,57 @@ async function runComprehensiveQA() {
       mkProxyOk
     );
 
+    // ---------------------------------------------------------
+    // 9.16 ZERO-GAP MANGA AUTO-FILL (COLON-SPLIT + COMPACT MATCH + 1-GAP TRIGGER)
+    // ---------------------------------------------------------
+    console.log('\n📋 [9.16] Pengujian Anti-Chapter-Lompat pada Manga Populer (Demon Slayer & Boruto)...');
+    const countIntegerGaps = (list) => {
+      const nums = (list || [])
+        .filter((c) => !c.isExternal)
+        .map((c) => Math.floor(parseFloat(c.chapter)))
+        .filter((n) => !Number.isNaN(n) && n >= 1);
+      if (!nums.length) return 999;
+      const maxCh = Math.max(...nums);
+      const set = new Set(nums);
+      let missing = 0;
+      for (let i = 1; i <= maxCh; i++) if (!set.has(i)) missing++;
+      return missing;
+    };
+
+    const rDsSearch = await fetch(`${baseUrl}/api/hybrid/search?q=Kimetsu+no+Yaiba&type=manga&limit=2`);
+    const jDsSearch = await rDsSearch.json();
+    const dsId = jDsSearch.data?.[0]?.id;
+    let dsGaps = 999;
+    let dsCount = 0;
+    if (dsId) {
+      const rDsCh = await fetch(`${baseUrl}/api/manga/${encodeURIComponent(dsId)}/chapters?lang=en,id&order=desc`);
+      const jDsCh = await rDsCh.json();
+      dsCount = (jDsCh.data || []).filter((c) => !c.isExternal).length;
+      dsGaps = countIntegerGaps(jDsCh.data);
+    }
+    assertTest(
+      'Zero-Gap Manga Auto-Fill: Demon Slayer (Kimetsu no Yaiba) Lengkap Ch. 1-205 Tanpa Chapter Lompat (0 Bolong)',
+      Boolean(dsId) && dsCount >= 200 && dsGaps === 0,
+      `Count: ${dsCount}, Gaps: ${dsGaps}`
+    );
+
+    const rBorutoSearch = await fetch(`${baseUrl}/api/hybrid/search?q=Boruto+Naruto+Next+Generations&type=manga&limit=2`);
+    const jBorutoSearch = await rBorutoSearch.json();
+    const borutoId = jBorutoSearch.data?.[0]?.id;
+    let borutoGaps = 999;
+    let borutoCount = 0;
+    if (borutoId) {
+      const rBorutoCh = await fetch(`${baseUrl}/api/manga/${encodeURIComponent(borutoId)}/chapters?lang=en,id&order=desc`);
+      const jBorutoCh = await rBorutoCh.json();
+      borutoCount = (jBorutoCh.data || []).filter((c) => !c.isExternal).length;
+      borutoGaps = countIntegerGaps(jBorutoCh.data);
+    }
+    assertTest(
+      'Zero-Gap Manga Auto-Fill: Boruto: Naruto Next Generations Lengkap Ch. 1-80 Tanpa Chapter Lompat (0 Bolong)',
+      Boolean(borutoId) && borutoCount >= 75 && borutoGaps === 0,
+      `Count: ${borutoCount}, Gaps: ${borutoGaps}`
+    );
+
   } catch (err) {
     console.error('  🔴 [ERROR] Terjadi kegagalan tak terduga selama QA:', err);
   } finally {
