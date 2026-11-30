@@ -10,6 +10,7 @@ const db = require('./database');
 const mangapill = require('./providers/mangapill');
 const komiku = require('./providers/komiku');
 const mangakatana = require('./providers/mangakatana');
+const providers = require('./providers');
 const enrichment = require('./providers/enrichment');
 
 // ----------------------------------------------------
@@ -157,11 +158,17 @@ app.get('/api/health', (req, res) => {
   res.status(200).json({
     success: true,
     status: 'ok',
-    version: '2.4.2',
+    version: '2.5.0',
     uptimeSec: Math.round(process.uptime()),
     storageMode: db.getStorageMode(),
     isServerless,
-    providers: ['mangadex', 'mangakatana', 'mangapill', 'komiku']
+    providers: [
+      'mangadex',
+      'mangakatana',
+      'mangapill',
+      'komiku',
+      ...Object.keys(providers.PROVIDERS)
+    ]
   });
 });
 
@@ -223,13 +230,21 @@ app.get('/', async (req, res, next) => {
   }
 
   try {
+    const matchedProviderMeta = providers.resolveProviderFromId(trimmedId);
     let mangaData =
       cache.get(`manga_detail_${trimmedId}`) ||
+      (matchedProviderMeta ? cache.get(`provider:detail:${matchedProviderMeta.key}:${trimmedId}`) : null) ||
       cache.get(`pill:manga:${trimmedId.replace(/^pill-/, '')}`) ||
       cache.get(`komiku:manga:${trimmedId.replace(/^komiku-/, '')}`) ||
       cache.get(`mk:manga:${trimmedId.replace(/^mk-/, '')}`);
     if (!mangaData) {
-      if (trimmedId.startsWith('mk-')) {
+      if (matchedProviderMeta) {
+        mangaData = await providers.getProviderDetail(matchedProviderMeta.key, trimmedId).catch(() => null);
+        if (mangaData) {
+          cache.set(`provider:detail:${matchedProviderMeta.key}:${trimmedId}`, mangaData, 1200);
+          cache.set(`manga_detail_${trimmedId}`, mangaData, 1200);
+        }
+      } else if (trimmedId.startsWith('mk-')) {
         const cleanSlug = trimmedId.replace(/^mk-/, '');
         const mkRes = await mangakatana.getMangaKatanaDetail(cleanSlug);
         mangaData = mkRes?.data;
@@ -781,7 +796,13 @@ function doesChapterFeedNeedAutoFill(dexChapters = []) {
   return false;
 }
 
-function mergeHybridChapters(dexChapters = [], pillChapters = [], order = 'desc', komikuChapters = [], mkChapters = []) {
+function mergeHybridChapters(dexChapters = [], pillChapters = [], order = 'desc', komikuChapters = [], mkChapters = [], extraSets = {}) {
+  const {
+    kiryuuChapters = [],
+    wcChapters = [],
+    rawkumaChapters = []
+  } = extraSets || {};
+
   const readableDex = dexChapters
     .filter((c) => !c.isExternal)
     .map((c) => ({ ...c, source: c.source || 'mangadex' }));
@@ -794,6 +815,11 @@ function mergeHybridChapters(dexChapters = [], pillChapters = [], order = 'desc'
   const readableEnKeys = new Set(
     readableDex
       .filter((c) => c.language === 'en')
+      .map((c) => chapterNumberKey(c.chapter))
+  );
+  const readableJpKeys = new Set(
+    readableDex
+      .filter((c) => c.language === 'ja' || c.language === 'jp')
       .map((c) => chapterNumberKey(c.chapter))
   );
   const allReadableKeys = new Set(readableDex.map((c) => chapterNumberKey(c.chapter)));
@@ -810,6 +836,23 @@ function mergeHybridChapters(dexChapters = [], pillChapters = [], order = 'desc'
         group: 'Auto-Fill • Sub Indo',
         isHybridFill: true,
         source: 'komiku'
+      });
+    }
+  }
+
+  const injectedKiryuu = [];
+  for (const krCh of kiryuuChapters) {
+    const key = chapterNumberKey(krCh.number ?? krCh.chapter);
+    if (!readableIdKeys.has(key)) {
+      readableIdKeys.add(key);
+      allReadableKeys.add(key);
+      injectedKiryuu.push({
+        ...krCh,
+        chapter: String(krCh.number ?? krCh.chapter ?? '0'),
+        language: 'id',
+        group: 'Auto-Fill • Kiryuu Sub Indo',
+        isHybridFill: true,
+        source: 'kiryuu'
       });
     }
   }
@@ -846,12 +889,55 @@ function mergeHybridChapters(dexChapters = [], pillChapters = [], order = 'desc'
     }
   }
 
+  const injectedWc = [];
+  for (const wCh of wcChapters) {
+    const key = chapterNumberKey(wCh.number ?? wCh.chapter);
+    if (!readableEnKeys.has(key)) {
+      readableEnKeys.add(key);
+      allReadableKeys.add(key);
+      injectedWc.push({
+        ...wCh,
+        chapter: String(wCh.number ?? wCh.chapter ?? '0'),
+        language: 'en',
+        group: 'Auto-Fill • WeebCentral HD',
+        isHybridFill: true,
+        source: 'weebcentral'
+      });
+    }
+  }
+
+  const injectedRawkuma = [];
+  for (const rCh of rawkumaChapters) {
+    const key = chapterNumberKey(rCh.number ?? rCh.chapter);
+    if (!readableJpKeys.has(key)) {
+      readableJpKeys.add(key);
+      allReadableKeys.add(key);
+      injectedRawkuma.push({
+        ...rCh,
+        chapter: String(rCh.number ?? rCh.chapter ?? '0'),
+        language: 'jp',
+        group: 'Auto-Fill • Raw JP',
+        isHybridFill: true,
+        source: 'rawkuma'
+      });
+    }
+  }
+
   const remainingExternal = dexChapters.filter(
     (c) => c.isExternal && !allReadableKeys.has(chapterNumberKey(c.chapter))
   );
 
-  const combined = [...readableDex, ...injectedKomiku, ...injectedPill, ...injectedMk, ...remainingExternal];
-  const langRank = { id: 0, en: 1 };
+  const combined = [
+    ...readableDex,
+    ...injectedKomiku,
+    ...injectedKiryuu,
+    ...injectedPill,
+    ...injectedMk,
+    ...injectedWc,
+    ...injectedRawkuma,
+    ...remainingExternal
+  ];
+  const langRank = { id: 0, en: 1, jp: 2, ja: 2 };
 
   combined.sort((a, b) => {
     const numA = parseFloat(a.chapter);
@@ -861,8 +947,8 @@ function mergeHybridChapters(dexChapters = [], pillChapters = [], order = 'desc'
     if (validA && validB && numA !== numB) {
       return order === 'asc' ? numA - numB : numB - numA;
     }
-    const rankA = langRank[a.language] ?? 2;
-    const rankB = langRank[b.language] ?? 2;
+    const rankA = langRank[a.language] ?? 3;
+    const rankB = langRank[b.language] ?? 3;
     return rankA - rankB;
   });
 
@@ -870,7 +956,10 @@ function mergeHybridChapters(dexChapters = [], pillChapters = [], order = 'desc'
     chapters: combined,
     addedFromPill: injectedPill.length,
     addedFromKomiku: injectedKomiku.length,
-    addedFromMk: injectedMk.length
+    addedFromMk: injectedMk.length,
+    addedFromKiryuu: injectedKiryuu.length,
+    addedFromWc: injectedWc.length,
+    addedFromRawkuma: injectedRawkuma.length
   };
 }
 
@@ -1186,6 +1275,64 @@ async function resolveMangaKatanaMatchForDex(dexId, hintTitle = '') {
       }
     }
 
+    cache.set(mapKey, '__NONE__', 1800);
+  } catch (_) {}
+
+  return null;
+}
+
+async function resolveNewProviderMatchForDex(dexId, providerKey, hintTitle = '') {
+  const meta = providers.getProviderMeta(providerKey);
+  if (!meta) return null;
+
+  const mapKey = `hybrid_${providerKey}_map_${dexId}`;
+  const cachedId = cache.get(mapKey);
+  if (cachedId === '__NONE__') return null;
+  if (cachedId) return cachedId;
+
+  let dexMeta = cache.get(`manga_detail_${dexId}`);
+  if (!dexMeta && hintTitle) {
+    dexMeta = { id: dexId, title: hintTitle, altTitles: [], links: {} };
+  }
+  if (!dexMeta) {
+    try {
+      const mRes = await resilientFetch(`${MANGADEX_API}/manga/${dexId}?includes[]=cover_art`);
+      if (mRes?.data) {
+        dexMeta = formatManga(mRes.data);
+        cache.set(`manga_detail_${dexId}`, dexMeta, 1800);
+      }
+    } catch (_) {}
+  }
+
+  if (!dexMeta || !dexMeta.title) return null;
+
+  const pickQueries = (titles) => {
+    const out = [];
+    const seen = new Set();
+    for (const t of titles) {
+      const s = String(t || '').trim();
+      const norm = normalizeTitleForMatch(s);
+      if (s.length >= 3 && s.length <= 65 && /[a-zA-Z]{2,}/.test(s) && norm && !seen.has(norm)) {
+        seen.add(norm);
+        out.push(s);
+      }
+    }
+    return out;
+  };
+
+  try {
+    const candidatesQueries = pickQueries([dexMeta.title, ...(dexMeta.altTitles || [])]).slice(0, 3);
+    for (const q of candidatesQueries) {
+      const items = await Promise.race([
+        meta.scraper.search(q, 1),
+        new Promise((_, reject) => setTimeout(() => reject(new Error(`${meta.name} match timeout`)), 5500))
+      ]).catch(() => []);
+      const matched = findBestMangaPillMatch(dexMeta, items || []);
+      if (matched && matched.id) {
+        cache.set(mapKey, matched.id, 86400);
+        return matched.id;
+      }
+    }
     cache.set(mapKey, '__NONE__', 1800);
   } catch (_) {}
 
@@ -1583,8 +1730,12 @@ app.get('/api/hybrid/search', async (req, res) => {
       if (tags) {
         tags.split(',').filter(Boolean).forEach((t) => params.append('includedTags[]', t));
       }
-      if (lang) {
-        params.append('availableTranslatedLanguage[]', lang);
+      const reqLangList = lang
+        ? lang.split(',').map((l) => l.trim().toLowerCase()).filter(Boolean)
+        : [];
+      const dexLangs = reqLangList.map((l) => (l === 'jp' ? 'ja' : l));
+      if (dexLangs.length > 0) {
+        dexLangs.forEach((l) => params.append('availableTranslatedLanguage[]', l));
       } else if (type && !cleanQ) {
         params.append('availableTranslatedLanguage[]', 'en');
         params.append('availableTranslatedLanguage[]', 'id');
@@ -1599,9 +1750,15 @@ app.get('/api/hybrid/search', async (req, res) => {
         default: params.set('order[relevance]', 'desc'); break;
       }
 
-      // Run MangaDex, MangaPill, Komiku, and MangaKatana in parallel when a text query is given and no UUID tag filter
+      // Run MangaDex, MangaPill, Komiku, MangaKatana & active multi-lang providers in parallel
       const shouldQueryExtras = Boolean(cleanQ) && !tags;
-      const [dexOutcome, pillOutcome, komikuOutcome, mkOutcome] = await Promise.allSettled([
+      const normReqLangs = reqLangList.map((l) => (l === 'ja' ? 'jp' : l));
+      const activeHybridSources = [];
+      if (normReqLangs.length === 0 || normReqLangs.includes('id')) activeHybridSources.push('kiryuu');
+      if (normReqLangs.length === 0 || normReqLangs.includes('en')) activeHybridSources.push('weebcentral');
+      if (normReqLangs.includes('jp')) activeHybridSources.push('rawkuma');
+
+      const [dexOutcome, pillOutcome, komikuOutcome, mkOutcome, extraProvidersOutcome] = await Promise.allSettled([
         resilientFetch(`${MANGADEX_API}/manga?${params.toString()}`),
         shouldQueryExtras
           ? Promise.race([
@@ -1620,18 +1777,26 @@ app.get('/api/hybrid/search', async (req, res) => {
               mangakatana.searchMangaKatana(cleanQ, pageNum),
               new Promise((_, reject) => setTimeout(() => reject(new Error('MangaKatana search timeout')), 6000))
             ])
-          : Promise.resolve({ data: [] })
+          : Promise.resolve({ data: [] }),
+        shouldQueryExtras && activeHybridSources.length > 0
+          ? providers.searchMultiProviders(cleanQ, {
+              page: pageNum,
+              sources: activeHybridSources,
+              timeoutMs: 5000
+            })
+          : Promise.resolve({ results: [] })
       ]);
 
       let dexRaw = dexOutcome.status === 'fulfilled' ? dexOutcome.value : null;
       const pillList = pillOutcome.status === 'fulfilled' ? (pillOutcome.value?.data || []) : [];
       let komikuList = komikuOutcome.status === 'fulfilled' ? (komikuOutcome.value?.data || []) : [];
       let mkList = mkOutcome.status === 'fulfilled' ? (mkOutcome.value?.data || []) : [];
+      const extraList = extraProvidersOutcome.status === 'fulfilled' ? (extraProvidersOutcome.value?.results || []) : [];
 
       let dexList = (dexRaw?.data || []).map(formatManga);
 
-      // AniList Smart Alias Fallback: if primary search finds nothing on MangaDex, Komiku & MangaKatana
-      if (shouldQueryExtras && dexList.length === 0 && komikuList.length === 0 && mkList.length === 0) {
+      // AniList Smart Alias Fallback: if primary search finds nothing
+      if (shouldQueryExtras && dexList.length === 0 && komikuList.length === 0 && mkList.length === 0 && extraList.length === 0) {
         try {
           const aliases = await Promise.race([
             enrichment.searchAniListAliases(cleanQ),
@@ -1667,19 +1832,21 @@ app.get('/api/hybrid/search', async (req, res) => {
         } catch (_) {}
       }
 
-      if (!dexRaw && pillList.length === 0 && komikuList.length === 0 && mkList.length === 0) {
+      if (!dexRaw && pillList.length === 0 && komikuList.length === 0 && mkList.length === 0 && extraList.length === 0) {
         throw dexOutcome.reason || new Error('Semua server pencarian sedang sibuk.');
       }
 
       const consumedPillIds = new Set();
       const consumedKomikuIds = new Set();
       const consumedMkIds = new Set();
+      const consumedExtraIds = new Set();
 
-      // Enrich MangaDex items with matched MangaPill, Komiku & MangaKatana links & warm mapping caches
+      // Enrich MangaDex items with matched backup sources & warm mapping caches
       const mergedList = dexList.map((dexItem) => {
         const matchedPill = findBestMangaPillMatch(dexItem, pillList);
         const matchedKomiku = findBestKomikuMatch(dexItem, komikuList);
         const matchedMk = findBestMangaKatanaMatch(dexItem, mkList);
+        const matchedExtra = findBestMangaPillMatch(dexItem, extraList);
         const matchedAlias = cleanQ ? findMatchedAlias(dexItem, cleanQ) : null;
         const enrichedItem = { ...dexItem };
 
@@ -1705,6 +1872,13 @@ app.get('/api/hybrid/search', async (req, res) => {
           consumedMkIds.add(matchedMk.id);
           cache.set(`hybrid_mk_map_${dexItem.id}`, matchedMk.mkSlug, 86400);
           enrichedItem.mkSlug = matchedMk.mkSlug;
+          enrichedItem.hasCompleteBackup = true;
+          enrichedItem.hybridSource = true;
+        }
+        if (matchedExtra && matchedExtra.id && matchedExtra.source) {
+          consumedExtraIds.add(matchedExtra.id);
+          cache.set(`hybrid_${matchedExtra.source}_map_${dexItem.id}`, matchedExtra.id, 86400);
+          if (matchedExtra.language === 'id') enrichedItem.hasIndoSub = true;
           enrichedItem.hasCompleteBackup = true;
           enrichedItem.hybridSource = true;
         }
@@ -1741,6 +1915,23 @@ app.get('/api/hybrid/search', async (req, res) => {
         if (!alreadyExists) {
           mergedList.push({
             ...mkItem,
+            hasCompleteBackup: true
+          });
+        }
+      }
+
+      // Append unique new multi-language provider items (Kiryuu ID, WeebCentral EN, Rawkuma JP)
+      for (const extItem of extraList) {
+        if (consumedExtraIds.has(extItem.id)) continue;
+        if (type && extItem.comicType && extItem.comicType !== type) continue;
+        const normExt = normalizeTitleForMatch(extItem.title);
+        const alreadyExists = mergedList.some((m) => {
+          const norms = [m.title, ...(m.altTitles || [])].map(normalizeTitleForMatch);
+          return norms.includes(normExt) && (!m.language || m.language === extItem.language);
+        });
+        if (!alreadyExists) {
+          mergedList.push({
+            ...extItem,
             hasCompleteBackup: true
           });
         }
@@ -1883,17 +2074,22 @@ app.get('/api/manga/:id/enrichment', async (req, res) => {
 
   try {
     const payload = await coalesce(cacheKey, async () => {
+      const matchedNewProvider = providers.resolveProviderFromId(id);
       const isMkId = String(id).startsWith('mk-');
       const isKomikuId = String(id).startsWith('komiku-');
       const isPillId = String(id).startsWith('pill-') || /^\d+$/.test(String(id));
       let baseMeta =
         cache.get(`manga_detail_${id}`) ||
+        (matchedNewProvider ? cache.get(`provider:detail:${matchedNewProvider.key}:${id}`) : null) ||
         (isMkId ? cache.get(`mk:manga:${String(id).replace(/^mk-/, '')}`) : null) ||
         (isKomikuId ? cache.get(`komiku:manga:${String(id).replace(/^komiku-/, '')}`) : null) ||
         (isPillId ? cache.get(`pill:manga:${String(id).replace(/^pill-/, '')}`) : null);
 
       if (!baseMeta) {
-        if (isMkId) {
+        if (matchedNewProvider) {
+          baseMeta = await providers.getProviderDetail(matchedNewProvider.key, id).catch(() => null);
+          if (baseMeta) cache.set(`provider:detail:${matchedNewProvider.key}:${id}`, baseMeta, 1200);
+        } else if (isMkId) {
           const mkRes = await mangakatana.getMangaKatanaDetail(String(id).replace(/^mk-/, '')).catch(() => null);
           baseMeta = mkRes?.data || null;
         } else if (isKomikuId) {
@@ -1935,7 +2131,7 @@ app.get('/api/manga/:id/enrichment', async (req, res) => {
         };
       }
 
-      const isDexUuid = !isPillId && !isKomikuId && !isMkId && /^[0-9a-f-]{20,40}$/i.test(id);
+      const isDexUuid = !isPillId && !isKomikuId && !isMkId && !matchedNewProvider && /^[0-9a-f-]{20,40}$/i.test(id);
       const [enrichedOutcome, dexRecsOutcome] = await Promise.allSettled([
         enrichment.getEnrichedMetadata({
           title: targetTitle,
@@ -2035,7 +2231,8 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
   const order = req.query.order || 'desc';
   const enableHybrid = req.query.hybrid !== '0';
   const hintTitle = typeof req.query.title === 'string' ? req.query.title.trim() : '';
-  const languages = lang.split(',').filter(Boolean);
+  const languages = lang.split(',').map((l) => l.trim().toLowerCase()).filter(Boolean);
+  const dexLanguages = Array.from(new Set(languages.map((l) => (l === 'jp' ? 'ja' : l))));
 
   const cacheKey = `chapters_${id}_${lang}_${order}_${enableHybrid ? 'hyb1' : 'hyb0'}`;
   const cached = cache.get(cacheKey);
@@ -2052,6 +2249,9 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
       addedFromPill: cached.addedFromPill,
       addedFromKomiku: cached.addedFromKomiku || 0,
       addedFromMk: cached.addedFromMk || 0,
+      addedFromKiryuu: cached.addedFromKiryuu || 0,
+      addedFromWc: cached.addedFromWc || 0,
+      addedFromRawkuma: cached.addedFromRawkuma || 0,
       pillId: cached.pillId,
       komikuSlug: cached.komikuSlug || null,
       mkSlug: cached.mkSlug || null,
@@ -2070,7 +2270,7 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
         params.append('contentRating[]', 'safe');
         params.append('contentRating[]', 'suggestive');
         params.append('contentRating[]', 'erotica');
-        languages.forEach((l) => params.append('translatedLanguage[]', l));
+        dexLanguages.forEach((l) => params.append('translatedLanguage[]', l));
         return `${MANGADEX_API}/manga/${id}/feed?${params.toString()}`;
       };
 
@@ -2118,16 +2318,35 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
       let addedFromPill = 0;
       let addedFromKomiku = 0;
       let addedFromMk = 0;
+      let addedFromKiryuu = 0;
+      let addedFromWc = 0;
+      let addedFromRawkuma = 0;
       let matchedPillId = null;
       let matchedKomikuSlug = null;
       let matchedMkSlug = null;
 
-      // Automatically patch missing/external chapters & Sub Indo chapters from MangaPill + MangaKatana + Komiku in parallel
+      // Automatically patch missing/external chapters across EN, ID, and JP Raw providers in parallel
       if (enableHybrid) {
         const needsGeneralFill = doesChapterFeedNeedAutoFill(chapters);
         const wantsIndoFill = languages.includes('id') || needsGeneralFill;
+        const wantsJpFill = languages.includes('ja') || languages.includes('jp');
 
-        const [pillTask, komikuTask, mkTask] = await Promise.allSettled([
+        const fetchProviderDetailCached = async (providerKey, resolverFn) => {
+          const matchedId = await resolverFn();
+          if (!matchedId) return [];
+          const dKey = `provider:detail:${providerKey}:${matchedId}`;
+          let detail = cache.get(dKey);
+          if (!detail) {
+            detail = await Promise.race([
+              providers.getProviderDetail(providerKey, matchedId),
+              new Promise((_, reject) => setTimeout(() => reject(new Error(`${providerKey} detail timeout`)), 6500))
+            ]);
+            if (detail) cache.set(dKey, detail, 1200);
+          }
+          return detail?.chapters || [];
+        };
+
+        const [pillTask, komikuTask, mkTask, kiryuuTask, wcTask, rawkumaTask] = await Promise.allSettled([
           needsGeneralFill
             ? (async () => {
                 const pid = await resolveMangaPillMatchForDex(id, hintTitle);
@@ -2175,7 +2394,16 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
                 }
                 return { mkSlug: mSlug, chapters: mDetail?.chapters || [] };
               })()
-            : Promise.resolve({ mkSlug: null, chapters: [] })
+            : Promise.resolve({ mkSlug: null, chapters: [] }),
+          wantsIndoFill
+            ? fetchProviderDetailCached('kiryuu', () => resolveNewProviderMatchForDex(id, 'kiryuu', hintTitle))
+            : Promise.resolve([]),
+          needsGeneralFill
+            ? fetchProviderDetailCached('weebcentral', () => resolveNewProviderMatchForDex(id, 'weebcentral', hintTitle))
+            : Promise.resolve([]),
+          wantsJpFill
+            ? fetchProviderDetailCached('rawkuma', () => resolveNewProviderMatchForDex(id, 'rawkuma', hintTitle))
+            : Promise.resolve([])
         ]);
 
         const pillChapters = pillTask.status === 'fulfilled' ? (pillTask.value?.chapters || []) : [];
@@ -2187,13 +2415,31 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
         const mkChapters = mkTask.status === 'fulfilled' ? (mkTask.value?.chapters || []) : [];
         matchedMkSlug = mkTask.status === 'fulfilled' ? mkTask.value?.mkSlug : null;
 
-        if (pillChapters.length > 0 || komikuChapters.length > 0 || mkChapters.length > 0) {
-          const merged = mergeHybridChapters(chapters, pillChapters, order, komikuChapters, mkChapters);
+        const kiryuuChapters = kiryuuTask.status === 'fulfilled' ? (kiryuuTask.value || []) : [];
+        const wcChapters = wcTask.status === 'fulfilled' ? (wcTask.value || []) : [];
+        const rawkumaChapters = rawkumaTask.status === 'fulfilled' ? (rawkumaTask.value || []) : [];
+
+        if (
+          pillChapters.length > 0 ||
+          komikuChapters.length > 0 ||
+          mkChapters.length > 0 ||
+          kiryuuChapters.length > 0 ||
+          wcChapters.length > 0 ||
+          rawkumaChapters.length > 0
+        ) {
+          const merged = mergeHybridChapters(chapters, pillChapters, order, komikuChapters, mkChapters, {
+            kiryuuChapters,
+            wcChapters,
+            rawkumaChapters
+          });
           chapters = merged.chapters;
           addedFromPill = merged.addedFromPill;
           addedFromKomiku = merged.addedFromKomiku;
           addedFromMk = merged.addedFromMk;
-          hybridMerged = (addedFromPill + addedFromKomiku + addedFromMk) > 0;
+          addedFromKiryuu = merged.addedFromKiryuu;
+          addedFromWc = merged.addedFromWc;
+          addedFromRawkuma = merged.addedFromRawkuma;
+          hybridMerged = (addedFromPill + addedFromKomiku + addedFromMk + addedFromKiryuu + addedFromWc + addedFromRawkuma) > 0;
         }
       }
 
@@ -2203,11 +2449,14 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
         addedFromPill,
         addedFromKomiku,
         addedFromMk,
+        addedFromKiryuu,
+        addedFromWc,
+        addedFromRawkuma,
         pillId: matchedPillId,
         komikuSlug: matchedKomikuSlug,
         mkSlug: matchedMkSlug
       };
-      cache.set(cacheKey, resObj, 900); // 15 min
+      cache.set(cacheKey, resObj, 1200); // 20 min
       return resObj;
     });
 
@@ -2220,6 +2469,9 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
       addedFromPill: payload.addedFromPill,
       addedFromKomiku: payload.addedFromKomiku || 0,
       addedFromMk: payload.addedFromMk || 0,
+      addedFromKiryuu: payload.addedFromKiryuu || 0,
+      addedFromWc: payload.addedFromWc || 0,
+      addedFromRawkuma: payload.addedFromRawkuma || 0,
       pillId: payload.pillId,
       komikuSlug: payload.komikuSlug || null,
       mkSlug: payload.mkSlug || null,
@@ -2664,7 +2916,248 @@ app.get('/api/mangakatana/chapter/:compoundId', async (req, res) => {
   }
 });
 
+// ----------------------------------------------------
+// Unified Multi-Language Provider Endpoints (ID, EN, JP Raw)
+// ----------------------------------------------------
+app.get('/api/providers', (req, res) => {
+  const lang = typeof req.query.lang === 'string' ? req.query.lang.trim() : '';
+  const list = providers.listProviders(lang);
+  setEdgeCache(res, 300, 1800, 3600);
+  res.json({
+    success: true,
+    data: list,
+    total: list.length
+  });
+});
+
+app.get('/api/providers/search', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const page = Math.max(1, parseInt(req.query.page || '1', 10) || 1);
+  const lang = typeof req.query.lang === 'string' ? req.query.lang.trim().toLowerCase() : '';
+  const sources = typeof req.query.sources === 'string' ? req.query.sources.trim().toLowerCase() : '';
+
+  if (!q) {
+    return res.json({ success: true, data: [], total: 0, providersQueried: [], providerErrors: {} });
+  }
+
+  const cleanQ = q.replace(/<[^>]*>/g, '').replace(/[<>"'&]/g, '').trim();
+  if (!cleanQ) {
+    return res.json({ success: true, data: [], total: 0, source: 'sanitized' });
+  }
+
+  const cacheKey = `provider:search:${cleanQ.toLowerCase()}:${lang}:${sources}:${page}`;
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    setEdgeCache(res, 180, 900, 1800);
+    return res.json({ success: true, ...cached, cached: true });
+  }
+
+  try {
+    const payload = await coalesce(cacheKey, async () => {
+      const out = await providers.searchMultiProviders(cleanQ, { page, lang, sources });
+      const resObj = {
+        data: out.results,
+        total: out.results.length,
+        providersQueried: out.providersQueried,
+        providerErrors: out.providerErrors
+      };
+      cache.set(cacheKey, resObj, 900); // 15 min
+      return resObj;
+    });
+
+    setEdgeCache(res, 180, 900, 1800);
+    res.json({ success: true, ...payload });
+  } catch (err) {
+    console.error('Multi-provider search error:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/providers/:source/search', async (req, res) => {
+  const { source } = req.params;
+  const meta = providers.getProviderMeta(source);
+  if (!meta) {
+    return res.status(404).json({ success: false, error: `Provider '${source}' tidak ditemukan.` });
+  }
+
+  const q = String(req.query.q || '').trim();
+  const page = Math.max(1, parseInt(req.query.page || '1', 10) || 1);
+  if (!q) {
+    return res.json({ success: true, data: [], total: 0, source: meta.key, language: meta.language });
+  }
+
+  const cacheKey = `provider:single_search:${meta.key}:${q.toLowerCase()}:${page}`;
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    setEdgeCache(res, 180, 900, 1800);
+    return res.json({ success: true, data: cached, total: cached.length, source: meta.key, language: meta.language, cached: true });
+  }
+
+  try {
+    const out = await coalesce(cacheKey, async () => {
+      const resMulti = await providers.searchMultiProviders(q, { page, sources: [meta.key] });
+      cache.set(cacheKey, resMulti.results, 900); // 15 min
+      return resMulti.results;
+    });
+
+    setEdgeCache(res, 180, 900, 1800);
+    res.json({ success: true, data: out, total: out.length, source: meta.key, language: meta.language });
+  } catch (err) {
+    console.error(`Provider ${meta.key} search error:`, err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/providers/:source/detail/:id', async (req, res) => {
+  const { source, id } = req.params;
+  const meta = providers.getProviderMeta(source);
+  if (!meta) {
+    return res.status(404).json({ success: false, error: `Provider '${source}' tidak ditemukan.` });
+  }
+
+  const lang = typeof req.query.lang === 'string' ? req.query.lang.trim().toLowerCase() : '';
+  const cacheKey = `provider:detail:${meta.key}:${id}:${lang}`;
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    setEdgeCache(res, 300, 1200, 2400);
+    return res.json({ success: true, data: cached, source: 'cache' });
+  }
+
+  try {
+    const detail = await coalesce(cacheKey, async () => {
+      const d = await providers.getProviderDetail(meta.key, id, { lang });
+      cache.set(cacheKey, d, 1200); // 20 min
+      cache.set(`provider:detail:${meta.key}:${id}`, d, 1200);
+      return d;
+    });
+
+    setEdgeCache(res, 300, 1200, 2400);
+    res.json({ success: true, data: detail, source: meta.key });
+  } catch (err) {
+    console.error(`Provider ${meta.key} detail error:`, err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/providers/:source/chapter/:chapterId', async (req, res) => {
+  const { source, chapterId } = req.params;
+  const meta = providers.getProviderMeta(source);
+  if (!meta) {
+    return res.status(404).json({ success: false, error: `Provider '${source}' tidak ditemukan.` });
+  }
+
+  const cacheKey = `provider:chapter:${meta.key}:${chapterId}`;
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    setEdgeCache(res, 300, 1800, 3600);
+    return res.json({ success: true, data: cached, source: 'cache' });
+  }
+
+  try {
+    const chData = await coalesce(cacheKey, async () => {
+      const c = await providers.getProviderChapterImages(meta.key, chapterId);
+      cache.set(cacheKey, c, 1800); // 30 min
+      return c;
+    });
+
+    setEdgeCache(res, 300, 1800, 3600);
+    res.json({ success: true, data: chData, source: meta.key });
+  } catch (err) {
+    console.error(`Provider ${meta.key} chapter error:`, err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // 8. Resilient Image Proxy (Bypasses CORS, Adblocker, & Referer restrictions with strict SSRF guard & streaming)
+const PROXY_ALLOWED_HOSTS = [
+  'mangadex.org',
+  'mangadex.network',
+  'uploads.mangadex.org',
+  'placehold.co',
+  'mangapill.com',
+  'cdn.readdetectiveconan.com',
+  'readdetectiveconan.com',
+  'komiku.org',
+  'img.komiku.org',
+  'thumbnail.komiku.org',
+  'komiku.id',
+  'mangakatana.com',
+  'kiryuu.to',
+  'kiryuu.io',
+  'kiryuu.id',
+  'kiryuu.co',
+  'komikcast.bz',
+  'komikcast.lol',
+  'komikcast.cz',
+  'komikcast.site',
+  'komikcast.com',
+  'shinigami.id',
+  'shinigami.ae',
+  'shinigami.asia',
+  'shngm.io',
+  'wp.com',
+  'comick.io',
+  'comick.fun',
+  'comick.pictures',
+  'weebcentral.com',
+  'compsci88.com',
+  'planeptune.us',
+  'lowee.us',
+  'asurascans.com',
+  'asuracomic.net',
+  'asuratoon.com',
+  'rawkuma.net',
+  'rawkuma.com',
+  'klz9.com',
+  'klmanga.com',
+  'klimv1.com',
+  'klimv1.xyz',
+  'jfimv2.xyz',
+  's4.anilist.co',
+  'img.anili.st',
+  'media.kitsu.app',
+  'media.kitsu.io',
+  'cdn.myanimelist.net'
+];
+
+function isPrivateOrLoopbackHost(host) {
+  const hostname = String(host || '').toLowerCase();
+  return (
+    hostname === 'localhost' ||
+    hostname === '0.0.0.0' ||
+    hostname === '127.0.0.1' ||
+    hostname === '::1' ||
+    hostname === '[::1]' ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname.endsWith('.localhost') ||
+    /^10\./.test(hostname) ||
+    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(hostname) ||
+    /^192\.168\./.test(hostname) ||
+    /^169\.254\./.test(hostname)
+  );
+}
+
+function isAllowedProxyHost(host) {
+  const hostname = String(host || '').toLowerCase();
+  return PROXY_ALLOWED_HOSTS.some((h) => hostname === h || hostname.endsWith('.' + h));
+}
+
+function resolveDefaultReferer(hostname) {
+  if (hostname.includes('readdetectiveconan.com') || hostname.includes('mangapill.com')) return 'https://mangapill.com/';
+  if (hostname === 'komiku.org' || hostname.endsWith('.komiku.org') || hostname === 'komiku.id' || hostname.endsWith('.komiku.id')) return 'https://komiku.org/';
+  if (hostname === 'mangakatana.com' || hostname.endsWith('.mangakatana.com')) return 'https://mangakatana.com/';
+  if (hostname.includes('weebcentral.com') || hostname.includes('compsci88.com') || hostname.includes('planeptune.us') || hostname.includes('lowee.us')) return 'https://weebcentral.com/';
+  if (hostname.includes('kiryuu.')) return 'https://v7.kiryuu.to/';
+  if (hostname.includes('komikcast.')) return 'https://komikcast.bz/';
+  if (hostname.includes('shinigami.') || hostname.includes('shngm.io')) return 'https://shinigami.ae/';
+  if (hostname.includes('comick.')) return 'https://comick.io/';
+  if (hostname.includes('asura')) return 'https://asurascans.com/';
+  if (hostname.includes('rawkuma.')) return 'https://rawkuma.net/';
+  if (hostname.includes('klz9.') || hostname.includes('klmanga.') || hostname.includes('klimv1.') || hostname.includes('jfimv2.')) return 'https://old.klz9.com/';
+  return null;
+}
+
 app.get('/api/proxy/image', async (req, res) => {
   const imageUrl = req.query.url;
   if (!imageUrl || typeof imageUrl !== 'string') {
@@ -2686,82 +3179,46 @@ app.get('/api/proxy/image', async (req, res) => {
 
     // 2. Prevent SSRF to localhost, loopback, or private network IP addresses
     const hostname = parsed.hostname.toLowerCase();
-    const isPrivate =
-      hostname === 'localhost' ||
-      hostname === '0.0.0.0' ||
-      hostname === '127.0.0.1' ||
-      hostname === '::1' ||
-      hostname === '[::1]' ||
-      hostname.endsWith('.local') ||
-      hostname.endsWith('.internal') ||
-      hostname.endsWith('.localhost') ||
-      /^10\./.test(hostname) ||
-      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(hostname) ||
-      /^192\.168\./.test(hostname) ||
-      /^169\.254\./.test(hostname); // Link-local / Cloud metadata
-
-    if (isPrivate) {
+    if (isPrivateOrLoopbackHost(hostname)) {
       return res.status(403).send('Akses ke jaringan lokal atau privat dilarang');
     }
 
     // 3. Strict host whitelist: exact match or official dot-subdomain
-    const allowedHosts = [
-      'mangadex.org',
-      'mangadex.network',
-      'uploads.mangadex.org',
-      'placehold.co',
-      'mangapill.com',
-      'cdn.readdetectiveconan.com',
-      'readdetectiveconan.com',
-      'komiku.org',
-      'img.komiku.org',
-      'thumbnail.komiku.org',
-      'komiku.id',
-      'mangakatana.com',
-      's4.anilist.co',
-      'img.anili.st',
-      'media.kitsu.app',
-      'media.kitsu.io',
-      'cdn.myanimelist.net'
-    ];
-    const isAllowed = allowedHosts.some((h) => hostname === h || hostname.endsWith('.' + h));
-
-    if (!isAllowed) {
+    if (!isAllowedProxyHost(hostname)) {
       return res.status(403).send('Domain tidak diizinkan');
     }
 
-    const isMangaPill = hostname.includes('readdetectiveconan.com') || hostname.includes('mangapill.com');
-    const isKomiku = hostname === 'komiku.org' || hostname.endsWith('.komiku.org') || hostname === 'komiku.id' || hostname.endsWith('.komiku.id');
-    const isMangaKatana = hostname === 'mangakatana.com' || hostname.endsWith('.mangakatana.com');
-    const isMangaDex = hostname === 'mangadex.org' || hostname.endsWith('.mangadex.org') || hostname.endsWith('.mangadex.network');
+    // 4. Validate optional dynamic Referer against same strict SSRF & host whitelist
+    let dynamicReferer = null;
+    if (req.query.referer && typeof req.query.referer === 'string') {
+      let parsedRef;
+      try {
+        parsedRef = new URL(req.query.referer);
+      } catch {
+        return res.status(403).send('Format referer tidak valid');
+      }
+      const refHost = parsedRef.hostname.toLowerCase();
+      if (
+        (parsedRef.protocol !== 'http:' && parsedRef.protocol !== 'https:') ||
+        isPrivateOrLoopbackHost(refHost) ||
+        !isAllowedProxyHost(refHost)
+      ) {
+        return res.status(403).send('Referer tidak diizinkan');
+      }
+      dynamicReferer = `${parsedRef.origin}/`;
+    }
 
-    const proxyHeaders = isMangaPill
-      ? {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          Referer: 'https://mangapill.com/',
-          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
-        }
-      : isKomiku
-      ? {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          Referer: 'https://komiku.org/',
-          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
-        }
-      : isMangaKatana
-      ? {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          Referer: 'https://mangakatana.com/',
-          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
-        }
-      : isMangaDex
-      ? {
-          'User-Agent': USER_AGENT,
-          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
-        }
-      : {
-          'User-Agent': USER_AGENT,
-          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
-        };
+    const effectiveReferer = dynamicReferer || resolveDefaultReferer(hostname);
+    const isMangaDex = hostname === 'mangadex.org' || hostname.endsWith('.mangadex.org') || hostname.endsWith('.mangadex.network');
+    const proxyHeaders = {
+      'User-Agent': isMangaDex
+        ? USER_AGENT
+        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+    };
+    if (effectiveReferer) {
+      proxyHeaders.Referer = effectiveReferer;
+    }
 
     let response = await fetch(imageUrl, {
       headers: proxyHeaders,

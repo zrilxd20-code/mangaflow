@@ -906,7 +906,52 @@ async function runComprehensiveQA() {
       jHealth.providers.includes('mangadex') &&
       jHealth.providers.includes('mangakatana') &&
       jHealth.providers.includes('mangapill') &&
-      jHealth.providers.includes('komiku')
+      jHealth.providers.includes('komiku') &&
+      jHealth.providers.includes('kiryuu') &&
+      jHealth.providers.includes('komikcast') &&
+      jHealth.providers.includes('shinigami') &&
+      jHealth.providers.includes('comick') &&
+      jHealth.providers.includes('weebcentral') &&
+      jHealth.providers.includes('asura') &&
+      jHealth.providers.includes('rawkuma') &&
+      jHealth.providers.includes('klz9')
+    );
+
+    // ---------------------------------------------------------
+    // 9.17 UNIFIED MULTI-LANGUAGE PROVIDERS & DYNAMIC REFERER PROXY (v2.5.0)
+    // ---------------------------------------------------------
+    console.log('\n📋 [9.17] Pengujian Unified Multi-Language Providers (/api/providers*) & Frontend v2.5.0...');
+    const rProvList = await fetch(`${baseUrl}/api/providers`);
+    const jProvList = await rProvList.json();
+    const provKeys = (jProvList.data || []).map((p) => p.key);
+    assertTest(
+      'Endpoint /api/providers Aktif untuk 8 Provider Baru (id, en, jp)',
+      rProvList.status === 200 &&
+      jProvList.success === true &&
+      ['kiryuu', 'komikcast', 'shinigami', 'comick', 'weebcentral', 'asura', 'rawkuma', 'klz9'].every((k) => provKeys.includes(k))
+    );
+
+    const rProvSearch = await fetch(`${baseUrl}/api/providers/search?q=Solo+Leveling&lang=en`);
+    const jProvSearch = await rProvSearch.json();
+    const firstProvItem = jProvSearch.data?.[0];
+    assertTest(
+      'Multi-Provider Search (/api/providers/search?lang=en) Mengembalikan Unified Schema & Cacheable',
+      rProvSearch.status === 200 &&
+      jProvSearch.success === true &&
+      Array.isArray(jProvSearch.data) &&
+      jProvSearch.data.length > 0 &&
+      Boolean(firstProvItem.id && firstProvItem.title && firstProvItem.language && firstProvItem.source)
+    );
+
+    const apiJsContent = await (await fetch(`${baseUrl}/js/api.js`)).text();
+    assertTest(
+      'Frontend v2.5.0: Routing Prefixed Providers, Filter RAW JP & Zero Server Selector Regression',
+      indexHtml.includes('?v=2.5.0') &&
+      apiJsContent.includes('_matchNewProviderPrefix') &&
+      appJsContent.includes('badge-raw-jp') &&
+      appJsContent.includes('Japanese (RAW)') &&
+      !indexHtml.includes('id="server-selector-wrap"') &&
+      !appJsContent.includes('toggleServerMenu(')
     );
 
   } catch (err) {

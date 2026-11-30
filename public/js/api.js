@@ -240,8 +240,33 @@ const Api = {
     }
   },
 
+  _matchNewProviderPrefix(id) {
+    const m = String(id || '').match(/^(kiryuu|komikcast|shinigami|comick|weebcentral|asura|rawkuma|klz9)-/);
+    return m ? m[1] : null;
+  },
+
+  async getProviders(lang = '') {
+    const langQs = lang ? `?lang=${encodeURIComponent(lang)}` : '';
+    return this.request(`/providers${langQs}`, { cacheTtl: 10 * 60 * 1000 });
+  },
+
+  async searchProviders(params = {}, signal = null) {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set('q', params.q);
+    if (params.page) qs.set('page', params.page);
+    if (params.lang) qs.set('lang', params.lang);
+    if (params.sources) qs.set('sources', params.sources);
+    const opts = { cacheTtl: 3 * 60 * 1000 };
+    if (signal) opts.signal = signal;
+    return this.request(`/providers/search?${qs.toString()}`, opts);
+  },
+
   // 5. Manga Details
   async getManga(id) {
+    const newSource = this._matchNewProviderPrefix(id);
+    if (newSource) {
+      return this.request(`/providers/${encodeURIComponent(newSource)}/detail/${encodeURIComponent(id)}`, { cacheTtl: 5 * 60 * 1000 });
+    }
     if (String(id).startsWith('mk-')) {
       return this.getMangaKatanaDetail(id);
     }
@@ -262,6 +287,15 @@ const Api = {
 
   // 6. Manga Chapters (supports Smart Hybrid Auto-Fill by default)
   async getChapters(mangaId, lang = 'en,id', order = 'desc', options = {}) {
+    const newSource = this._matchNewProviderPrefix(mangaId);
+    if (newSource) {
+      const res = await this.request(`/providers/${encodeURIComponent(newSource)}/detail/${encodeURIComponent(mangaId)}`, { cacheTtl: 5 * 60 * 1000 });
+      let chapters = res.data?.chapters || [];
+      if (order === 'asc') {
+        chapters = [...chapters].reverse();
+      }
+      return { success: true, data: chapters, total: chapters.length };
+    }
     if (String(mangaId).startsWith('mk-')) {
       const res = await this.getMangaKatanaDetail(mangaId);
       let chapters = res.data?.chapters || [];
@@ -308,6 +342,10 @@ const Api = {
 
   // 7. Chapter Pages
   async getChapterPages(chapterId) {
+    const newSource = this._matchNewProviderPrefix(chapterId);
+    if (newSource) {
+      return this.request(`/providers/${encodeURIComponent(newSource)}/chapter/${encodeURIComponent(chapterId)}`, { cacheTtl: 10 * 60 * 1000 });
+    }
     if (String(chapterId).startsWith('mk-')) {
       return this.getMangaKatanaChapter(chapterId);
     }
