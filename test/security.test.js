@@ -72,6 +72,29 @@ async function runSecurityAudit() {
     const r9 = await fetch(`${baseUrl}/api/proxy/image`);
     report('Tolak Permintaan Tanpa Parameter URL', r9.status === 400, `Status: ${r9.status}`);
 
+    // 1.10 Anti-Redirect SSRF Defense (302 from whitelisted CDN -> 169.254.169.254)
+    let redirectBlocked403 = false;
+    const origFetch = global.fetch;
+    try {
+      global.fetch = async (url, opts) => {
+        if (String(url).startsWith('https://mangapill.com/redirect-ssrf-test.jpg')) {
+          return new Response('', {
+            status: 302,
+            headers: { location: 'http://169.254.169.254/latest/meta-data/' }
+          });
+        }
+        return origFetch(url, opts);
+      };
+      try {
+        await app.locals.fetchImageWithSafeRedirects('https://mangapill.com/redirect-ssrf-test.jpg', {});
+      } catch (redirErr) {
+        redirectBlocked403 = redirErr && redirErr.statusCode === 403;
+      }
+    } finally {
+      global.fetch = origFetch;
+    }
+    report('Blokir Redirect-Based SSRF (302 -> Cloud Metadata 169.254.169.254)', redirectBlocked403);
+
     // ----------------------------------------------------
     // KATEGORI 2: HTTP SECURITY HEADERS (OWASP RECOMMENDATIONS)
     // ----------------------------------------------------
@@ -82,6 +105,8 @@ async function runSecurityAudit() {
     report('Header X-Frame-Options (Anti-Clickjacking)', rHead.headers.get('x-frame-options') === 'SAMEORIGIN');
     report('Header X-XSS-Protection', rHead.headers.get('x-xss-protection') === '1; mode=block');
     report('Header Referrer-Policy', rHead.headers.get('referrer-policy') === 'strict-origin-when-cross-origin');
+    report('Tanpa Header X-Powered-By (Anti-Fingerprint)', !rHead.headers.get('x-powered-by'));
+    report('Header X-DNS-Prefetch-Control (off)', rHead.headers.get('x-dns-prefetch-control') === 'off');
 
     // ----------------------------------------------------
     // KATEGORI 3: AUTENTIKASI & KONTROL AKSES (RBAC & TOKENS)
@@ -158,6 +183,17 @@ async function runSecurityAudit() {
       regFailedOnShort = true;
     }
     report('Validasi Panjang Username/Password Minimum', regFailedOnShort);
+
+    // 5.4 Prototype-Pollution & Malicious Scheme Defense
+    const rProto = await fetch(`${baseUrl}/api/manga/__proto__/social`);
+    const jProto = await rProto.json();
+    report('Tolak Key Prototype-Pollution (__proto__) di Rute Sosial (HTTP 400)', rProto.status === 400 && jProto.success === false);
+
+    report(
+      'Sanitasi Cover URL Menolak Skema Berbahaya (javascript: & data:text/html)',
+      db._normalizeCoverUrl('javascript:alert(1)') === '' &&
+      db._normalizeCoverUrl('data:text/html,<script>alert(1)</script>') === ''
+    );
 
     console.log('\n====================================================');
     console.log(`📊 HASIL PENGUJIAN KEAMANAN: ${passedTests} DARI ${totalTests} TEST LULUS (${Math.round((passedTests / totalTests) * 100)}%)`);

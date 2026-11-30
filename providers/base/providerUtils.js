@@ -5,6 +5,93 @@
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
+// ---------------------------------------------------
+// Upstream Circuit Breaker (Prevents Repeated 403/Timeout Delays)
+// ---------------------------------------------------
+const CIRCUIT_COOLDOWN_MS = 10 * 60 * 1000;
+const MAX_CIRCUIT_ENTRIES = 100;
+const circuitMap = new Map();
+
+function getHostCircuitKey(urlOrKey) {
+  const raw = String(urlOrKey || '').trim();
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      return new URL(raw).hostname.toLowerCase();
+    } catch {
+      return raw.toLowerCase();
+    }
+  }
+  return raw.toLowerCase();
+}
+
+function isCircuitOpen(urlOrKey) {
+  const key = getHostCircuitKey(urlOrKey);
+  if (!key) return false;
+  const rec = circuitMap.get(key);
+  if (!rec) return false;
+  if (rec.openUntil && rec.openUntil > Date.now()) {
+    return true;
+  }
+  if (rec.openUntil && rec.openUntil <= Date.now()) {
+    circuitMap.delete(key);
+  }
+  return false;
+}
+
+function recordUpstreamSuccess(urlOrKey) {
+  const key = getHostCircuitKey(urlOrKey);
+  if (!key) return;
+  circuitMap.delete(key);
+}
+
+function recordUpstreamFailure(urlOrKey, errOrStatus) {
+  const key = getHostCircuitKey(urlOrKey);
+  if (!key) return;
+
+  if (!circuitMap.has(key) && circuitMap.size >= MAX_CIRCUIT_ENTRIES) {
+    const oldest = circuitMap.keys().next().value;
+    if (oldest) circuitMap.delete(oldest);
+  }
+
+  const msg = typeof errOrStatus === 'string'
+    ? errOrStatus
+    : (errOrStatus && errOrStatus.message ? String(errOrStatus.message) : String(errOrStatus || 'Upstream error'));
+  const statusNum = typeof errOrStatus === 'number' ? errOrStatus : null;
+  const isHardBlock =
+    statusNum === 403 ||
+    statusNum === 451 ||
+    /\b(403|451|forbidden)\b/i.test(msg) ||
+    /verifikasi anti-bot/i.test(msg);
+
+  const prev = circuitMap.get(key) || { failures: 0, openUntil: 0, reason: '' };
+  const failures = prev.failures + 1;
+  const openUntil = (isHardBlock || failures >= 3) ? Date.now() + CIRCUIT_COOLDOWN_MS : prev.openUntil;
+
+  circuitMap.set(key, {
+    failures,
+    openUntil,
+    reason: msg.slice(0, 120)
+  });
+}
+
+function getCircuitStatus() {
+  const now = Date.now();
+  const out = {};
+  for (const [key, rec] of circuitMap.entries()) {
+    if (rec.openUntil && rec.openUntil > now) {
+      out[key] = { openUntil: rec.openUntil, reason: rec.reason || 'Blocked/Unavailable' };
+    } else if (rec.openUntil && rec.openUntil <= now) {
+      circuitMap.delete(key);
+    }
+  }
+  return out;
+}
+
+function resetAllCircuits() {
+  circuitMap.clear();
+}
+
 /**
  * Decode common HTML entities cleanly.
  * @param {string} str
@@ -67,23 +154,35 @@ async function fetchText(url, options = {}) {
     reqHeaders.Referer = referer;
   }
 
-  const res = await fetch(url, {
-    method,
-    headers: reqHeaders,
-    body,
-    redirect: 'follow',
-    signal: AbortSignal.timeout(timeoutMs)
-  });
+  const hostKey = getHostCircuitKey(url);
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: reqHeaders,
+      body,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (err) {
+    recordUpstreamFailure(hostKey, err);
+    throw err;
+  }
 
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status} (${res.statusText || 'Error'}) from ${new URL(url).hostname}`);
+    const httpErr = new Error(`HTTP ${res.status} (${res.statusText || 'Error'}) from ${hostKey}`);
+    recordUpstreamFailure(hostKey, httpErr.message);
+    throw httpErr;
   }
 
   const html = await res.text();
   if (/<title>\s*Just a moment/i.test(html) || /cf-browser-verification|challenges\.cloudflare\.com\/turnstile/i.test(html)) {
-    throw new Error(`Akses dilindungi verifikasi anti-bot oleh ${new URL(url).hostname}`);
+    const botErr = new Error(`Akses dilindungi verifikasi anti-bot oleh ${hostKey}`);
+    recordUpstreamFailure(hostKey, botErr.message);
+    throw botErr;
   }
 
+  recordUpstreamSuccess(hostKey);
   return { html, finalUrl: res.url || url, status: res.status };
 }
 
@@ -111,18 +210,28 @@ async function fetchJson(url, options = {}) {
     reqHeaders.Referer = referer;
   }
 
-  const res = await fetch(url, {
-    method,
-    headers: reqHeaders,
-    body,
-    redirect: 'follow',
-    signal: AbortSignal.timeout(timeoutMs)
-  });
-
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} JSON API error from ${new URL(url).hostname}`);
+  const hostKey = getHostCircuitKey(url);
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: reqHeaders,
+      body,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (err) {
+    recordUpstreamFailure(hostKey, err);
+    throw err;
   }
 
+  if (!res.ok) {
+    const jsonErr = new Error(`HTTP ${res.status} JSON API error from ${hostKey}`);
+    recordUpstreamFailure(hostKey, jsonErr.message);
+    throw jsonErr;
+  }
+
+  recordUpstreamSuccess(hostKey);
   return res.json();
 }
 
@@ -251,6 +360,12 @@ function normalizeLangCode(lang) {
 
 module.exports = {
   USER_AGENT,
+  getHostCircuitKey,
+  isCircuitOpen,
+  recordUpstreamSuccess,
+  recordUpstreamFailure,
+  getCircuitStatus,
+  resetAllCircuits,
   decodeHtmlEntities,
   resolveAbsoluteUrl,
   fetchText,
