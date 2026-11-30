@@ -871,13 +871,14 @@ const app = {
     const statusText = item.status === 'completed' ? 'Tamat' : 'Ongoing';
     const isKomiku = item.source === 'komiku' || String(item.id).startsWith('komiku-');
     const isPill = item.source === 'mangapill' || String(item.id).startsWith('pill-');
-    const hasIndoSub = Boolean(item.hasIndoSub || isKomiku);
+    const isRawJp = item.language === 'jp' || item.language === 'ja';
+    const hasIndoSub = Boolean(item.hasIndoSub || isKomiku || item.language === 'id');
     const isHybrid = Boolean(item.hasCompleteBackup || item.hybridSource);
     const comicTypeBadge = item.comicType === 'manhwa'
       ? '<span class="card-badge badge-manhwa">Manhwa</span>'
       : (item.comicType === 'manhua' ? '<span class="card-badge badge-manhua">Manhua</span>' : '');
-    const fullCover = this.resolveCoverUrl(item.coverUrl) || this.getFallbackCoverDataUri(item.title);
-    const thumbCover = this.resolveCoverUrl(item.coverUrlSmall || item.coverUrl) || fullCover;
+    const fullCover = this.resolveCoverUrl(item.coverUrl || item.cover) || this.getFallbackCoverDataUri(item.title);
+    const thumbCover = this.resolveCoverUrl(item.coverUrlSmall || item.coverUrl || item.cover) || fullCover;
     const rankRibbonHtml = Number.isInteger(rank) && rank >= 1 && rank <= 10
       ? `<span class="card-rank-ribbon rank-${rank <= 3 ? rank : 'top'}" aria-label="Peringkat ${rank}">#${rank}</span>`
       : '';
@@ -892,17 +893,18 @@ const app = {
         <div class="card-badges">
           ${comicTypeBadge}
           ${hasIndoSub ? `<span class="card-badge badge-indo"><i class="ri-translate-2"></i> Sub Indo</span>` : ''}
+          ${isRawJp ? `<span class="card-badge badge-raw-jp">RAW JP</span>` : ''}
           ${isPill ? `
             <span class="card-badge" style="background: linear-gradient(135deg, #10b981, #059669); color: white; border: none; font-weight: 700;">
               <i class="ri-check-double-line"></i> Komplit
             </span>
-          ` : (!hasIndoSub ? `
+          ` : (!hasIndoSub && !isRawJp ? `
             <span class="card-badge badge-status ${statusClass}">
               <i class="ri-checkbox-blank-circle-fill" style="font-size: 0.55rem;"></i> ${statusText}
             </span>
           ` : '')}
-          ${!hasIndoSub && isHybrid ? `<span class="card-badge" style="background: rgba(16, 185, 129, 0.85); color: #fff; border: none; font-weight: 700;"><i class="ri-links-line"></i> Hybrid</span>` : ''}
-          ${!hasIndoSub && !isHybrid && !comicTypeBadge && item.tags && item.tags[0] ? `<span class="card-badge">${this.escapeHtml(item.tags[0])}</span>` : ''}
+          ${!hasIndoSub && !isRawJp && isHybrid ? `<span class="card-badge" style="background: rgba(16, 185, 129, 0.85); color: #fff; border: none; font-weight: 700;"><i class="ri-links-line"></i> Hybrid</span>` : ''}
+          ${!hasIndoSub && !isRawJp && !isHybrid && !comicTypeBadge && item.tags && item.tags[0] ? `<span class="card-badge">${this.escapeHtml(item.tags[0])}</span>` : ''}
         </div>
         <span class="card-read-pill"><i class="ri-book-open-line"></i> Baca</span>
       </div>
@@ -910,7 +912,7 @@ const app = {
         <h4 class="card-title" title="${this.escapeHtml(item.title)}">${this.escapeHtml(item.title)}</h4>
         ${matchedAliasHtml}
         <div class="card-meta">
-          <span>${item.year ? item.year : (isKomiku ? 'Sub Indo' : (isPill ? 'Server Komplit' : 'Manga'))}</span>
+          <span>${item.year ? item.year : (isRawJp ? 'Raw JP' : (hasIndoSub ? 'Sub Indo' : (isPill ? 'Server Komplit' : 'Manga')))}</span>
           <span style="color: #fbbf24;"><i class="ri-star-fill"></i> Populer</span>
         </div>
       </div>
@@ -1001,11 +1003,16 @@ const app = {
       const addedFromPill = Number(chaptersRes.addedFromPill) || 0;
       const addedFromKomiku = Number(chaptersRes.addedFromKomiku) || 0;
       const addedFromMk = Number(chaptersRes.addedFromMk) || 0;
-      const totalEnAdded = addedFromPill + addedFromMk;
+      const addedFromKiryuu = Number(chaptersRes.addedFromKiryuu) || 0;
+      const addedFromWc = Number(chaptersRes.addedFromWc) || 0;
+      const addedFromRawkuma = Number(chaptersRes.addedFromRawkuma) || 0;
+      const totalIdAdded = addedFromKomiku + addedFromKiryuu;
+      const totalEnAdded = addedFromPill + addedFromMk + addedFromWc;
       const hybridParts = [];
-      if (addedFromKomiku > 0) hybridParts.push(`+${addedFromKomiku} Ch. Sub Indo`);
+      if (totalIdAdded > 0) hybridParts.push(`+${totalIdAdded} Ch. Sub Indo`);
       if (totalEnAdded > 0) hybridParts.push(`+${totalEnAdded} Ch. EN`);
-      const hybridSummaryText = hybridParts.length > 0 ? hybridParts.join(' / ') : `+${totalEnAdded + addedFromKomiku} Ch.`;
+      if (addedFromRawkuma > 0) hybridParts.push(`+${addedFromRawkuma} Ch. RAW JP`);
+      const hybridSummaryText = hybridParts.length > 0 ? hybridParts.join(' / ') : `+${totalEnAdded + totalIdAdded + addedFromRawkuma} Ch.`;
       const social = socialRes?.data || { likesCount: 0, userLiked: false, ratingAvg: null, ratingCount: 0, userRating: null, comments: [] };
       this.selectedManga = manga;
       this.currentMangaSocial = social;
@@ -1017,8 +1024,9 @@ const app = {
       const isLiked = social.userLiked || State.isMangaLikedLocally(manga.id);
       const likesCount = Math.max(social.likesCount || 0, isLiked ? 1 : 0);
       const userRating = social.userRating || 0;
-      const isKomiku = manga.source === 'komiku' || String(manga.id).startsWith('komiku-');
-      const isPill = manga.source === 'mangapill' || manga.source === 'mangakatana' || String(manga.id).startsWith('pill-') || String(manga.id).startsWith('mk-');
+      const isIndoArchive = manga.source === 'komiku' || manga.source === 'kiryuu' || manga.source === 'komikcast' || manga.source === 'shinigami' || String(manga.id).startsWith('komiku-');
+      const isRawJpArchive = manga.language === 'jp' || manga.language === 'ja';
+      const isArchiveSource = isRawJpArchive || manga.source === 'mangapill' || manga.source === 'mangakatana' || manga.source === 'weebcentral' || manga.source === 'comick' || manga.source === 'asura' || String(manga.id).startsWith('pill-') || String(manga.id).startsWith('mk-');
       const tagsHtml = (manga.tags || [])
         .map((t) => `<span class="detail-tag">${this.escapeHtml(t)}</span>`)
         .join('');
@@ -1070,15 +1078,15 @@ const app = {
                       ${social.ratingAvg ? `${social.ratingAvg} / 5 (${social.ratingCount} Suara)` : 'Belum ada rating komunitas'}
                     </span>
                   </div>
-                  ${isKomiku ? `
+                  ${isIndoArchive ? `
                   <div class="stat-item" style="color: #34d399; font-weight: 700;">
                     <i class="ri-translate-2"></i>
                     <span>Sub Indo Komplit (${chapters.length} Chapter)</span>
                   </div>
-                  ` : isPill ? `
+                  ` : isArchiveSource ? `
                   <div class="stat-item" style="color: #10b981; font-weight: 700;">
                     <i class="ri-checkbox-circle-fill"></i>
-                    <span>Server Komplit 100% (${chapters.length} Chapter)</span>
+                    <span>${isRawJpArchive ? 'Raw JP Komplit' : 'Server Komplit 100%'} (${chapters.length} Chapter)</span>
                   </div>
                   ` : `
                   <div class="stat-item">
@@ -1158,9 +1166,10 @@ const app = {
                   <option value="external">Hanya Link Eksternal</option>
                 </select>
                 <select class="filter-select" id="chapter-lang-filter" onchange="app.filterChapters()">
-                  <option value="all" selected>Semua Bahasa (ID + EN)</option>
+                  <option value="all" selected>Semua Bahasa (ID + EN + JP)</option>
                   <option value="id">Indonesia (ID)</option>
                   <option value="en">English (EN)</option>
+                  <option value="jp">Japanese (RAW)</option>
                 </select>
                 <select class="filter-select" id="chapter-sort-order" onchange="app.sortChapters(this.value)">
                   <option value="desc" selected>Terbaru Dulu</option>
@@ -1539,7 +1548,9 @@ const app = {
 
     let filtered = [...this.currentChaptersList];
 
-    if (lang !== 'all') {
+    if (lang === 'ja' || lang === 'jp') {
+      filtered = filtered.filter((c) => c.language === 'ja' || c.language === 'jp');
+    } else if (lang !== 'all') {
       filtered = filtered.filter((c) => c.language === lang);
     }
 
@@ -3231,6 +3242,13 @@ const app = {
       trimmed.startsWith('https://thumbnail.komiku.org/') ||
       trimmed.startsWith('https://img.komiku.id/') ||
       trimmed.startsWith('https://mangakatana.com/') ||
+      trimmed.startsWith('https://v7.kiryuu.to/') ||
+      trimmed.startsWith('https://cdn.kiryuu.io/') ||
+      trimmed.startsWith('https://temp.compsci88.com/') ||
+      trimmed.startsWith('https://meo.comick.pictures/') ||
+      trimmed.startsWith('https://rawkuma.net/') ||
+      trimmed.startsWith('https://cdn.rawkuma.com/') ||
+      trimmed.startsWith('https://j4.jfimv2.xyz/') ||
       trimmed.startsWith('https://s4.anilist.co/') ||
       trimmed.startsWith('https://img.anili.st/') ||
       trimmed.startsWith('https://media.kitsu.app/') ||
