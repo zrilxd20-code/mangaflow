@@ -8,7 +8,13 @@ const { THEMESIA_PROVIDERS } = require('./base/themesiaConfig');
 const {
   buildProxyUrl,
   inferComicType,
-  normalizeLangCode
+  normalizeLangCode,
+  getHostCircuitKey,
+  isCircuitOpen,
+  recordUpstreamFailure,
+  recordUpstreamSuccess,
+  getCircuitStatus,
+  resetAllCircuits
 } = require('./base/providerUtils');
 
 const shinigami = require('./shinigami');
@@ -167,9 +173,24 @@ async function searchMultiProviders(query, options = {}) {
   });
 
   const preferredLang = langList.length === 1 ? langList[0] : '';
+  const skipOpenCircuits = sourceList.length !== 1 && !options.registry;
+  const results = [];
+  const providerErrors = {};
+  const activeProviders = [];
+
+  for (const meta of selected) {
+    if (skipOpenCircuits) {
+      const hostKey = getHostCircuitKey(meta.baseUrl);
+      if (hostKey && isCircuitOpen(hostKey)) {
+        providerErrors[meta.key] = 'Circuit open (cooldown)';
+        continue;
+      }
+    }
+    activeProviders.push(meta);
+  }
 
   const outcomes = await Promise.allSettled(
-    selected.map((meta) =>
+    activeProviders.map((meta) =>
       Promise.race([
         meta.scraper.search(cleanQ, page, { lang: preferredLang }),
         new Promise((_, reject) =>
@@ -179,11 +200,8 @@ async function searchMultiProviders(query, options = {}) {
     )
   );
 
-  const results = [];
-  const providerErrors = {};
-
   outcomes.forEach((outcome, idx) => {
-    const meta = selected[idx];
+    const meta = activeProviders[idx];
     if (outcome.status === 'fulfilled' && Array.isArray(outcome.value)) {
       for (const item of outcome.value) {
         if (item && item.id && item.title) {
@@ -333,6 +351,11 @@ module.exports = {
   searchMultiProviders,
   getProviderDetail,
   getProviderChapterImages,
+  isCircuitOpen,
+  recordUpstreamFailure,
+  recordUpstreamSuccess,
+  getCircuitStatus,
+  resetAllCircuits,
   // Named instances exported directly for convenience & unit tests
   kiryuu,
   komikcast,

@@ -888,7 +888,7 @@ const app = {
 
     card.innerHTML = `
       <div class="card-cover-wrap">
-        <img class="card-cover" width="240" height="340" src="${this.escapeHtml(thumbCover)}" data-fallback-cover="${this.escapeHtml(fullCover)}" alt="${this.escapeHtml(item.title)}" loading="lazy" onerror="app.handleCoverError(this, this.dataset.fallbackCover, this.alt)" />
+        <img class="card-cover" width="240" height="340" decoding="async" src="${this.escapeHtml(thumbCover)}" data-fallback-cover="${this.escapeHtml(fullCover)}" alt="${this.escapeHtml(item.title)}" loading="lazy" onerror="app.handleCoverError(this, this.dataset.fallbackCover, this.alt)" />
         ${rankRibbonHtml}
         <div class="card-badges">
           ${comicTypeBadge}

@@ -945,13 +945,36 @@ async function runComprehensiveQA() {
 
     const apiJsContent = await (await fetch(`${baseUrl}/js/api.js`)).text();
     assertTest(
-      'Frontend v2.5.0: Routing Prefixed Providers, Filter RAW JP & Zero Server Selector Regression',
-      indexHtml.includes('?v=2.5.0') &&
+      'Frontend v2.6.0: Routing Prefixed Providers, Filter RAW JP & Zero Server Selector Regression',
+      /\?v=2\.\d+\.\d+/.test(indexHtml) &&
       apiJsContent.includes('_matchNewProviderPrefix') &&
       appJsContent.includes('badge-raw-jp') &&
       appJsContent.includes('Japanese (RAW)') &&
       !indexHtml.includes('id="server-selector-wrap"') &&
       !appJsContent.includes('toggleServerMenu(')
+    );
+
+    // ---------------------------------------------------------
+    // 9.18 AUDIT KEAMANAN, CIRCUIT BREAKER & 60FPS READER POLISH (v2.6.0)
+    // ---------------------------------------------------------
+    console.log('\n📋 [9.18] Pengujian Polishing, Security Hardening & 60fps Reader v2.6.0...');
+    const rHealthV26 = await fetch(`${baseUrl}/api/health`);
+    const jHealthV26 = await rHealthV26.json();
+    assertTest(
+      'Healthcheck v2.6.0 + Upstream Circuit Breakers Aktif & Bebas X-Powered-By',
+      rHealthV26.status === 200 &&
+      jHealthV26.version === '2.6.0' &&
+      typeof jHealthV26.circuitBreakers === 'object' &&
+      !rHealthV26.headers.get('x-powered-by')
+    );
+
+    assertTest(
+      '60/120fps Reader Polish (rAF Scroll Throttle, DOM Cache, Debounced History & Cache-Busting ?v=2.6.0)',
+      indexHtml.includes('?v=2.6.0') &&
+      readerJsContent.includes('_scrollRafPending') &&
+      readerJsContent.includes('_stripWraps') &&
+      readerJsContent.includes('flushPendingHistory') &&
+      readerJsContent.includes("img.decoding = 'async'")
     );
 
   } catch (err) {

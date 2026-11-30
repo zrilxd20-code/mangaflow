@@ -40,9 +40,18 @@ class Database {
     this.init();
   }
 
+  _isSafeIdKey(key) {
+    if (typeof key !== 'string') return false;
+    const trimmed = key.trim();
+    if (!trimmed || trimmed.length > 200) return false;
+    if (trimmed === '__proto__' || trimmed === 'constructor' || trimmed === 'prototype') return false;
+    return true;
+  }
+
   _normalizeCoverUrl(url) {
     if (!url || typeof url !== 'string') return url;
     const trimmed = url.trim();
+    if (!trimmed) return '';
     if (trimmed.startsWith('/api/proxy/image?url=%2Fapi%2Fproxy%2Fimage')) {
       try {
         const inner = new URL(trimmed, 'http://localhost').searchParams.get('url');
@@ -59,7 +68,15 @@ class Database {
     ) {
       return `/api/proxy/image?url=${encodeURIComponent(trimmed)}`;
     }
-    return trimmed;
+    if (
+      trimmed.startsWith('/api/proxy/image') ||
+      (trimmed.startsWith('/') && !trimmed.startsWith('//')) ||
+      /^https?:\/\//i.test(trimmed) ||
+      /^data:image\/svg\+xml/i.test(trimmed)
+    ) {
+      return trimmed;
+    }
+    return '';
   }
 
   _normalizeState(parsed = {}) {
@@ -336,6 +353,13 @@ class Database {
     const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(`${nonce}.${payload}`).digest('base64url');
     const token = `${nonce}.${payload}.${sig}`;
 
+    const now = Date.now();
+    for (const [tok, sess] of Object.entries(this.data.sessions || {})) {
+      if (!sess || !sess.expiresAt || now > sess.expiresAt) {
+        delete this.data.sessions[tok];
+      }
+    }
+
     this.data.sessions[token] = { userId, expiresAt };
     this.persist();
 
@@ -431,6 +455,10 @@ class Database {
 
   destroySession(token) {
     if (token) {
+      if (this.revokedTokens.size >= 2000) {
+        const oldest = this.revokedTokens.values().next().value;
+        if (oldest) this.revokedTokens.delete(oldest);
+      }
       this.revokedTokens.add(token);
       if (this.data.sessions[token]) {
         delete this.data.sessions[token];
@@ -513,11 +541,29 @@ class Database {
       this.data.history[userId] = mergedHistory.slice(0, 50);
     }
 
-    // 3. Sync Reader Settings if provided
-    if (settings && typeof settings === 'object') {
+    // 3. Sync Reader Settings if provided (strict allowlist)
+    if (settings && typeof settings === 'object' && !Array.isArray(settings)) {
+      const ALLOWED_SETTINGS_KEYS = new Set([
+        'readerMode',
+        'direction',
+        'fitMode',
+        'readerWidth',
+        'quality',
+        'brightness',
+        'zoom',
+        'readerBg',
+        'autoScrollSpeed',
+        'languages'
+      ]);
+      const sanitizedSettings = {};
+      for (const key of Object.keys(settings)) {
+        if (ALLOWED_SETTINGS_KEYS.has(key)) {
+          sanitizedSettings[key] = settings[key];
+        }
+      }
       this.data.settings[userId] = {
         ...this.data.settings[userId],
-        ...settings
+        ...sanitizedSettings
       };
     }
 
@@ -545,12 +591,16 @@ class Database {
 
   // ---------------- Community Social Features (Likes, Ratings, Comments) ----------------
   getMangaSocial(mangaId, currentUserId = null) {
-    if (!mangaId) throw new Error('Manga ID wajib diisi');
-    const likesList = Array.isArray(this.data.likes[mangaId]) ? this.data.likes[mangaId] : [];
-    const ratingsMap = this.data.ratings[mangaId] && typeof this.data.ratings[mangaId] === 'object'
+    if (!this._isSafeIdKey(mangaId)) throw new Error('ID manga tidak valid.');
+    const likesList = Object.hasOwn(this.data.likes, mangaId) && Array.isArray(this.data.likes[mangaId])
+      ? this.data.likes[mangaId]
+      : [];
+    const ratingsMap = Object.hasOwn(this.data.ratings, mangaId) && this.data.ratings[mangaId] && typeof this.data.ratings[mangaId] === 'object'
       ? this.data.ratings[mangaId]
       : {};
-    const commentsList = Array.isArray(this.data.comments[mangaId]) ? this.data.comments[mangaId] : [];
+    const commentsList = Object.hasOwn(this.data.comments, mangaId) && Array.isArray(this.data.comments[mangaId])
+      ? this.data.comments[mangaId]
+      : [];
 
     const ratingValues = Object.values(ratingsMap).filter((v) => typeof v === 'number' && v >= 1 && v <= 5);
     const ratingCount = ratingValues.length;
@@ -564,14 +614,14 @@ class Database {
       userLiked: currentUserId ? likesList.includes(currentUserId) : false,
       ratingAvg,
       ratingCount,
-      userRating: currentUserId && ratingsMap[currentUserId] ? ratingsMap[currentUserId] : null,
+      userRating: currentUserId && Object.hasOwn(ratingsMap, currentUserId) ? ratingsMap[currentUserId] : null,
       comments: commentsList.slice(0, 100)
     };
   }
 
   toggleMangaLike(mangaId, userId) {
-    if (!mangaId || !userId) throw new Error('Manga ID dan User ID wajib diisi');
-    if (!Array.isArray(this.data.likes[mangaId])) {
+    if (!this._isSafeIdKey(mangaId) || !userId) throw new Error('ID manga tidak valid.');
+    if (!Object.hasOwn(this.data.likes, mangaId) || !Array.isArray(this.data.likes[mangaId])) {
       this.data.likes[mangaId] = [];
     }
 
@@ -595,13 +645,13 @@ class Database {
   }
 
   rateManga(mangaId, userId, score) {
-    if (!mangaId || !userId) throw new Error('Manga ID dan User ID wajib diisi');
+    if (!this._isSafeIdKey(mangaId) || !userId) throw new Error('ID manga tidak valid.');
     const numericScore = Math.round(Number(score));
     if (!numericScore || numericScore < 1 || numericScore > 5) {
       throw new Error('Rating harus berupa angka antara 1 sampai 5 bintang.');
     }
 
-    if (!this.data.ratings[mangaId] || typeof this.data.ratings[mangaId] !== 'object') {
+    if (!Object.hasOwn(this.data.ratings, mangaId) || !this.data.ratings[mangaId] || typeof this.data.ratings[mangaId] !== 'object') {
       this.data.ratings[mangaId] = {};
     }
 
@@ -617,7 +667,8 @@ class Database {
   }
 
   addMangaComment(mangaId, user, text) {
-    if (!mangaId || !user || !user.id) throw new Error('Anda harus masuk akun untuk mengirim komentar.');
+    if (!this._isSafeIdKey(mangaId)) throw new Error('ID manga tidak valid.');
+    if (!user || !user.id) throw new Error('Anda harus masuk akun untuk mengirim komentar.');
     const cleanText = String(text || '')
       .replace(/<[^>]*>/g, '')
       .trim();
@@ -629,7 +680,7 @@ class Database {
       throw new Error('Komentar maksimal 600 karakter.');
     }
 
-    if (!Array.isArray(this.data.comments[mangaId])) {
+    if (!Object.hasOwn(this.data.comments, mangaId) || !Array.isArray(this.data.comments[mangaId])) {
       this.data.comments[mangaId] = [];
     }
 
@@ -656,8 +707,8 @@ class Database {
   }
 
   deleteMangaComment(mangaId, commentId, userId) {
-    if (!mangaId || !commentId || !userId) throw new Error('Parameter tidak lengkap.');
-    const list = this.data.comments[mangaId];
+    if (!this._isSafeIdKey(mangaId) || !commentId || !userId) throw new Error('ID manga tidak valid.');
+    const list = Object.hasOwn(this.data.comments, mangaId) ? this.data.comments[mangaId] : null;
     if (!Array.isArray(list)) {
       throw new Error('Komentar tidak ditemukan.');
     }

@@ -31,6 +31,9 @@ const Reader = {
   preloadHideTimeout: null,
   loadRequestId: 0,
   prefetchedChapterId: null,
+  _scrollRafPending: false,
+  _stripWraps: [],
+  _saveHistoryTimer: null,
 
   // DOM Elements
   elements: {},
@@ -433,10 +436,16 @@ const Reader = {
       }
     }, { passive: false });
 
-    // Scroll Observer for Webtoon Mode
+    // Scroll Observer for Webtoon Mode (60/120fps rAF throttled)
     this.elements.workspace.addEventListener('scroll', () => {
-      if (this.mode !== 'webtoon' || !this.chapterData) return;
-      this.detectActiveWebtoonPage();
+      if (this.mode !== 'webtoon' || !this.chapterData || this._scrollRafPending) return;
+      this._scrollRafPending = true;
+      requestAnimationFrame(() => {
+        this._scrollRafPending = false;
+        if (this.active && this.mode === 'webtoon' && this.chapterData) {
+          this.detectActiveWebtoonPage();
+        }
+      });
     }, { passive: true });
   },
 
@@ -852,7 +861,18 @@ const Reader = {
     select.value = this.currentChapterId;
   },
 
+  flushPendingHistory() {
+    if (this._saveHistoryTimer) {
+      clearTimeout(this._saveHistoryTimer);
+      this._saveHistoryTimer = null;
+      if (this.manga && this.chapterData && typeof State !== 'undefined' && State.saveHistory) {
+        State.saveHistory(this.manga, this.chapterData, this.currentPage, this.totalPages);
+      }
+    }
+  },
+
   async loadChapter(chapterId) {
+    this.flushPendingHistory();
     const reqId = ++this.loadRequestId;
     this.stopAutoScroll();
     this.currentChapterId = chapterId;
@@ -1003,6 +1023,7 @@ const Reader = {
 
       const img = document.createElement('img');
       img.className = 'strip-page-img';
+      img.decoding = 'async';
       if (page.page === this.currentPage) {
         img.loading = 'eager';
         img.fetchPriority = 'high';
@@ -1021,6 +1042,8 @@ const Reader = {
       strip.appendChild(wrap);
     });
 
+    this._stripWraps = Array.from(strip.querySelectorAll('.strip-page-wrap'));
+
     if (this.currentPage <= 1) {
       this.elements.workspace.scrollTop = 0;
     } else {
@@ -1034,7 +1057,9 @@ const Reader = {
   },
 
   detectActiveWebtoonPage() {
-    const wraps = this.elements.strip.querySelectorAll('.strip-page-wrap');
+    const wraps = this._stripWraps && this._stripWraps.length
+      ? this._stripWraps
+      : this.elements.strip.querySelectorAll('.strip-page-wrap');
     const viewportMiddle = this.elements.workspace.scrollTop + 300;
 
     for (const wrap of wraps) {
@@ -1047,7 +1072,14 @@ const Reader = {
           this.elements.currentPageLabel.textContent = pageNum;
           this.elements.pageSlider.value = pageNum;
           this.updateProgressBar();
-          State.saveHistory(this.manga, this.chapterData, pageNum, this.totalPages);
+
+          clearTimeout(this._saveHistoryTimer);
+          this._saveHistoryTimer = setTimeout(() => {
+            this._saveHistoryTimer = null;
+            if (this.active && this.manga && this.chapterData) {
+              State.saveHistory(this.manga, this.chapterData, pageNum, this.totalPages);
+            }
+          }, 350);
 
           // Smart preload next chunk & background next-chapter warm-up
           this.preloadUpcomingPages(pageNum, 4);
@@ -1266,9 +1298,18 @@ const Reader = {
   },
 
   close(updateHash = true) {
+    this.flushPendingHistory();
     this.active = false;
     this.stopAutoScroll();
     this.toggleSettingsDrawer(false);
+    clearTimeout(this.preloadHideTimeout);
+    if (this.elements.preloadPill) {
+      this.elements.preloadPill.classList.add('hidden');
+    }
+    if (this.elements.strip) {
+      this.elements.strip.innerHTML = '';
+    }
+    this._stripWraps = [];
 
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});

@@ -76,6 +76,7 @@ if (!isServerless) {
 }
 
 const app = express();
+app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
 
 // In-Memory Cache: stdTTL = 15 minutes (900s), checkperiod = 2 minutes
@@ -102,6 +103,8 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
   res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=(), focus-without-user-activation=()');
   res.setHeader(
     'Content-Security-Policy',
@@ -158,7 +161,7 @@ app.get('/api/health', (req, res) => {
   res.status(200).json({
     success: true,
     status: 'ok',
-    version: '2.5.0',
+    version: '2.6.0',
     uptimeSec: Math.round(process.uptime()),
     storageMode: db.getStorageMode(),
     isServerless,
@@ -168,7 +171,8 @@ app.get('/api/health', (req, res) => {
       'mangapill',
       'komiku',
       ...Object.keys(providers.PROVIDERS)
-    ]
+    ],
+    circuitBreakers: providers.getCircuitStatus()
   });
 });
 
@@ -349,9 +353,10 @@ app.use(
 // IN-MEMORY AUTH RATE LIMITER (BRUTE FORCE DEFENSE)
 // ----------------------------------------------------
 class AuthRateLimiter {
-  constructor({ maxAttempts = 5, windowMs = 15 * 60 * 1000, message = 'Terlalu banyak permintaan.' }) {
+  constructor({ maxAttempts = 5, windowMs = 15 * 60 * 1000, maxEntries = 5000, message = 'Terlalu banyak permintaan.' }) {
     this.maxAttempts = maxAttempts;
     this.windowMs = windowMs;
+    this.maxEntries = maxEntries;
     this.message = message;
     this.hits = new Map();
     // Periodically prune expired entries
@@ -375,6 +380,13 @@ class AuthRateLimiter {
       let record = this.hits.get(ip);
 
       if (!record || now > record.resetAt) {
+        if (!record && this.hits.size >= this.maxEntries) {
+          this.cleanup();
+          if (this.hits.size >= this.maxEntries) {
+            const oldestKey = this.hits.keys().next().value;
+            if (oldestKey) this.hits.delete(oldestKey);
+          }
+        }
         record = { count: 1, resetAt: now + this.windowMs };
         this.hits.set(ip, record);
         return next();
@@ -405,6 +417,12 @@ const registerLimiter = new AuthRateLimiter({
   maxAttempts: 5,
   windowMs: 15 * 60 * 1000,
   message: 'Batas pembuatan akun terlampaui dari perangkat Anda.'
+});
+
+const socialWriteLimiter = new AuthRateLimiter({
+  maxAttempts: 40,
+  windowMs: 60 * 1000,
+  message: 'Terlalu banyak aktivitas dalam waktu singkat.'
 });
 
 // MangaDex Constants
@@ -1071,13 +1089,44 @@ function findBestKomikuMatch(targetManga, komikuCandidates = []) {
   return findBestMangaPillMatch(targetManga, komikuCandidates);
 }
 
+async function searchKomikuWithCircuit(queryText, page = 1) {
+  if (providers.isCircuitOpen('komiku.org')) {
+    return { success: false, data: [], skipped: true };
+  }
+  try {
+    const res = await Promise.race([
+      komiku.searchKomiku(queryText, page),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Komiku match timeout')), 6500))
+    ]);
+    providers.recordUpstreamSuccess('komiku.org');
+    return res;
+  } catch (err) {
+    providers.recordUpstreamFailure('komiku.org', err);
+    throw err;
+  }
+}
+
+async function getKomikuDetailWithCircuit(slug) {
+  if (providers.isCircuitOpen('komiku.org')) {
+    return null;
+  }
+  try {
+    const res = await Promise.race([
+      komiku.getKomikuDetail(slug),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Komiku detail timeout')), 5500))
+    ]);
+    providers.recordUpstreamSuccess('komiku.org');
+    return res;
+  } catch (err) {
+    providers.recordUpstreamFailure('komiku.org', err);
+    throw err;
+  }
+}
+
 async function searchKomikuAndMatch(dexMeta, queryText) {
   const cleanQ = String(queryText || '').trim();
-  if (!cleanQ) return null;
-  const searchRes = await Promise.race([
-    komiku.searchKomiku(cleanQ, 1),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('Komiku match timeout')), 6500))
-  ]);
+  if (!cleanQ || providers.isCircuitOpen('komiku.org')) return null;
+  const searchRes = await searchKomikuWithCircuit(cleanQ, 1);
   return findBestKomikuMatch(dexMeta, searchRes?.data || []);
 }
 
@@ -1397,7 +1446,7 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
 });
 
 // 0.4 Sync Bookmarks, Reading History & Settings
-app.post('/api/auth/sync', requireAuth, (req, res) => {
+app.post('/api/auth/sync', requireAuth, socialWriteLimiter.middleware(), (req, res) => {
   try {
     const {
       bookmarks = [],
@@ -1470,7 +1519,7 @@ app.get('/api/manga/:id/social', async (req, res) => {
 });
 
 // Toggle Like (Suka) on a manga
-app.post('/api/manga/:id/like', requireAuth, (req, res) => {
+app.post('/api/manga/:id/like', requireAuth, socialWriteLimiter.middleware(), (req, res) => {
   try {
     const { id } = req.params;
     const result = db.toggleMangaLike(id, req.user.id);
@@ -1481,7 +1530,7 @@ app.post('/api/manga/:id/like', requireAuth, (req, res) => {
 });
 
 // Rate a manga (1 - 5 stars)
-app.post('/api/manga/:id/rate', requireAuth, (req, res) => {
+app.post('/api/manga/:id/rate', requireAuth, socialWriteLimiter.middleware(), (req, res) => {
   try {
     const { id } = req.params;
     const { score } = req.body || {};
@@ -1493,7 +1542,7 @@ app.post('/api/manga/:id/rate', requireAuth, (req, res) => {
 });
 
 // Post a comment / review on a manga
-app.post('/api/manga/:id/comments', requireAuth, (req, res) => {
+app.post('/api/manga/:id/comments', requireAuth, socialWriteLimiter.middleware(), (req, res) => {
   try {
     const { id } = req.params;
     const { text } = req.body || {};
@@ -1766,11 +1815,8 @@ app.get('/api/hybrid/search', async (req, res) => {
               new Promise((_, reject) => setTimeout(() => reject(new Error('MangaPill search timeout')), 4500))
             ])
           : Promise.resolve({ data: [] }),
-        shouldQueryExtras
-          ? Promise.race([
-              komiku.searchKomiku(cleanQ, pageNum),
-              new Promise((_, reject) => setTimeout(() => reject(new Error('Komiku search timeout')), 5500))
-            ])
+        shouldQueryExtras && !providers.isCircuitOpen('komiku.org')
+          ? searchKomikuWithCircuit(cleanQ, pageNum)
           : Promise.resolve({ data: [] }),
         shouldQueryExtras
           ? Promise.race([
@@ -2363,16 +2409,13 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
                 return { pillId: pid, chapters: pillDetail?.chapters || [] };
               })()
             : Promise.resolve({ pillId: null, chapters: [] }),
-          wantsIndoFill
+          wantsIndoFill && !providers.isCircuitOpen('komiku.org')
             ? (async () => {
                 const kSlug = await resolveKomikuMatchForDex(id, hintTitle);
                 if (!kSlug) return { komikuSlug: null, chapters: [] };
                 let kDetail = cache.get(`komiku:manga:${kSlug}`);
                 if (!kDetail) {
-                  const kRes = await Promise.race([
-                    komiku.getKomikuDetail(kSlug),
-                    new Promise((_, reject) => setTimeout(() => reject(new Error('Komiku detail timeout')), 5500))
-                  ]);
+                  const kRes = await getKomikuDetailWithCircuit(kSlug);
                   kDetail = kRes?.data || null;
                   if (kDetail) cache.set(`komiku:manga:${kSlug}`, kDetail, 900);
                 }
@@ -2395,13 +2438,13 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
                 return { mkSlug: mSlug, chapters: mDetail?.chapters || [] };
               })()
             : Promise.resolve({ mkSlug: null, chapters: [] }),
-          wantsIndoFill
+          wantsIndoFill && !providers.isCircuitOpen('v7.kiryuu.to')
             ? fetchProviderDetailCached('kiryuu', () => resolveNewProviderMatchForDex(id, 'kiryuu', hintTitle))
             : Promise.resolve([]),
-          needsGeneralFill
+          needsGeneralFill && !providers.isCircuitOpen('weebcentral.com')
             ? fetchProviderDetailCached('weebcentral', () => resolveNewProviderMatchForDex(id, 'weebcentral', hintTitle))
             : Promise.resolve([]),
-          wantsJpFill
+          wantsJpFill && !providers.isCircuitOpen('rawkuma.net')
             ? fetchProviderDetailCached('rawkuma', () => resolveNewProviderMatchForDex(id, 'rawkuma', hintTitle))
             : Promise.resolve([])
         ]);
@@ -3158,6 +3201,86 @@ function resolveDefaultReferer(hostname) {
   return null;
 }
 
+const MAX_PROXY_IMAGE_BYTES = 20 * 1024 * 1024; // 20 MB cap per image stream
+
+function validateProxyTargetUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, status: 400, reason: 'Format URL tidak valid' };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, status: 403, reason: 'Protokol tidak diizinkan' };
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  if (isPrivateOrLoopbackHost(hostname)) {
+    return { ok: false, status: 403, reason: 'Akses ke jaringan lokal atau privat dilarang' };
+  }
+
+  if (!isAllowedProxyHost(hostname)) {
+    return { ok: false, status: 403, reason: 'Domain tidak diizinkan' };
+  }
+
+  return { ok: true, parsed, hostname };
+}
+
+async function fetchImageWithSafeRedirects(initialUrl, headers, maxHops = 3) {
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= maxHops; hop++) {
+    const check = validateProxyTargetUrl(currentUrl);
+    if (!check.ok) {
+      const blockErr = new Error(check.reason || 'Domain/jaringan tidak diizinkan');
+      blockErr.statusCode = check.status || 403;
+      throw blockErr;
+    }
+
+    const res = await fetch(currentUrl, {
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000)
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      res.body?.cancel?.().catch(() => {});
+      const location = res.headers.get('location');
+      if (!location || hop >= maxHops) {
+        const redirErr = new Error('Redirect gambar tidak valid atau terlalu banyak redirect');
+        redirErr.statusCode = 403;
+        throw redirErr;
+      }
+      let nextUrl;
+      try {
+        nextUrl = new URL(location, currentUrl).toString();
+      } catch {
+        const badLocErr = new Error('URL tujuan redirect tidak valid');
+        badLocErr.statusCode = 403;
+        throw badLocErr;
+      }
+      const nextCheck = validateProxyTargetUrl(nextUrl);
+      if (!nextCheck.ok) {
+        const ssrfErr = new Error('Redirect ke domain/jaringan terlarang ditolak');
+        ssrfErr.statusCode = 403;
+        throw ssrfErr;
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    return { response: res, finalUrl: currentUrl, finalParsed: check.parsed };
+  }
+
+  const maxErr = new Error('Redirect melebihi batas maksimum');
+  maxErr.statusCode = 403;
+  throw maxErr;
+}
+
+app.locals.validateProxyTargetUrl = validateProxyTargetUrl;
+app.locals.fetchImageWithSafeRedirects = fetchImageWithSafeRedirects;
+
 app.get('/api/proxy/image', async (req, res) => {
   const imageUrl = req.query.url;
   if (!imageUrl || typeof imageUrl !== 'string') {
@@ -3165,28 +3288,11 @@ app.get('/api/proxy/image', async (req, res) => {
   }
 
   try {
-    let parsed;
-    try {
-      parsed = new URL(imageUrl);
-    } catch {
-      return res.status(400).send('Format URL tidak valid');
+    const urlCheck = validateProxyTargetUrl(imageUrl);
+    if (!urlCheck.ok) {
+      return res.status(urlCheck.status).send(urlCheck.reason);
     }
-
-    // 1. Only allow HTTP and HTTPS protocols
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return res.status(403).send('Protokol tidak diizinkan');
-    }
-
-    // 2. Prevent SSRF to localhost, loopback, or private network IP addresses
-    const hostname = parsed.hostname.toLowerCase();
-    if (isPrivateOrLoopbackHost(hostname)) {
-      return res.status(403).send('Akses ke jaringan lokal atau privat dilarang');
-    }
-
-    // 3. Strict host whitelist: exact match or official dot-subdomain
-    if (!isAllowedProxyHost(hostname)) {
-      return res.status(403).send('Domain tidak diizinkan');
-    }
+    const { parsed, hostname } = urlCheck;
 
     // 4. Validate optional dynamic Referer against same strict SSRF & host whitelist
     let dynamicReferer = null;
@@ -3220,22 +3326,23 @@ app.get('/api/proxy/image', async (req, res) => {
       proxyHeaders.Referer = effectiveReferer;
     }
 
-    let response = await fetch(imageUrl, {
-      headers: proxyHeaders,
-      signal: AbortSignal.timeout(10000)
-    });
+    let { response } = await fetchImageWithSafeRedirects(imageUrl, proxyHeaders);
 
     if (!response.ok && hostname === 'uploads.mangadex.org' && /\.(256|512)\.jpg$/i.test(parsed.pathname)) {
       const fullResUrl = imageUrl.replace(/\.(256|512)\.jpg$/i, '');
-      response = await fetch(fullResUrl, {
-        headers: proxyHeaders,
-        signal: AbortSignal.timeout(10000)
-      });
+      const fullRes = await fetchImageWithSafeRedirects(fullResUrl, proxyHeaders);
+      response = fullRes.response;
     }
 
     if (!response.ok) {
       res.setHeader('Cache-Control', 'no-store');
       return res.status(response.status).send(`Failed to fetch image: ${response.statusText}`);
+    }
+
+    const announcedBytes = Number(response.headers.get('content-length') || '0');
+    if (announcedBytes > MAX_PROXY_IMAGE_BYTES) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(413).send('Ukuran gambar melebihi batas maksimum (20MB)');
     }
 
     let contentType = response.headers.get('content-type') || 'image/jpeg';
@@ -3251,9 +3358,21 @@ app.get('/api/proxy/image', async (req, res) => {
     res.setHeader('Content-Type', contentType);
     res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800');
 
-    // 4. Memory-safe streaming directly to client
+    // 5. Memory-safe & size-capped streaming directly to client
     if (response.body) {
       const stream = Readable.fromWeb(response.body);
+      let bytesTransferred = 0;
+      stream.on('data', (chunk) => {
+        bytesTransferred += chunk.length;
+        if (bytesTransferred > MAX_PROXY_IMAGE_BYTES) {
+          stream.destroy(new Error('Image stream exceeded 20MB cap'));
+          if (!res.headersSent) {
+            res.status(413).send('Ukuran gambar melebihi batas maksimum (20MB)');
+          } else {
+            res.destroy();
+          }
+        }
+      });
       stream.on('error', (err) => {
         console.warn('[Image Proxy Stream Error]:', err.message);
         if (!res.headersSent) res.status(500).send('Streaming error');
@@ -3261,11 +3380,15 @@ app.get('/api/proxy/image', async (req, res) => {
       stream.pipe(res);
     } else {
       const arrayBuffer = await response.arrayBuffer();
+      if (arrayBuffer.byteLength > MAX_PROXY_IMAGE_BYTES) {
+        return res.status(413).send('Ukuran gambar melebihi batas maksimum (20MB)');
+      }
       res.send(Buffer.from(arrayBuffer));
     }
   } catch (err) {
     console.error('Image proxy error:', err.message);
-    if (!res.headersSent) res.status(500).send('Image proxy error');
+    const errStatus = err.statusCode === 403 || err.statusCode === 413 ? err.statusCode : 500;
+    if (!res.headersSent) res.status(errStatus).send(errStatus === 500 ? 'Image proxy error' : err.message);
   }
 });
 
