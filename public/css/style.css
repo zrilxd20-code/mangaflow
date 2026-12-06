@@ -5372,3 +5372,79 @@ html.scrolled .navbar {
   border: none;
   font-weight: 700;
 }
+
+
+/* v2.6.1 Responsive Header Fix: all top buttons visible (Android / Tablet / Laptop) */
+/* Base safety: brand shrinks, buttons never get pushed off-screen */
+.nav-container { min-width: 0; }
+.nav-brand { flex-shrink: 0; }
+.brand-text { min-width: 0; overflow: hidden; }
+.brand-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-links { min-width: 0; }
+.nav-search { min-width: 120px; }
+.nav-actions { flex-shrink: 0; gap: 10px; }
+.nav-actions > * { flex-shrink: 0; }
+
+/* Laptop 1025-1366: compact links, icon-only language, no brand tag */
+@media (max-width: 1366px) and (min-width: 769px) {
+  .nav-container { padding: 0 18px; gap: 12px; }
+  .brand-tag { display: none; }
+  .nav-links { gap: 2px; }
+  .nav-link { padding: 8px 10px; font-size: 0.9rem; gap: 6px; }
+  #current-lang-label { display: none; }
+  .lang-btn { width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: var(--radius-md); }
+  .nav-actions { gap: 8px; }
+  .nav-search { flex: 1 1 200px; min-width: 120px; max-width: 420px; }
+}
+
+/* Tablet / small laptop 769-960: search box -> search icon, compact auth */
+@media (max-width: 960px) and (min-width: 769px) {
+  .nav-search { display: none !important; }
+  .mobile-search-toggle { display: inline-flex !important; }
+  .brand-title { font-size: 1.3rem; }
+  .auth-nav-btn span, .user-name-text { display: none; }
+  .auth-nav-btn { width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: var(--radius-md); }
+  .btn-install-app span { display: none; }
+  .btn-install-app { width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: var(--radius-md); }
+}
+
+/* Phones <=768: top tabs as an even 4-column grid (no scrolling/cut-off) */
+@media (max-width: 768px) {
+  .mobile-top-tabs-bar {
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    padding: 6px 10px 8px;
+    overflow: visible;
+  }
+  .mob-tab-btn { justify-content: center; min-width: 0; padding: 7px 6px; }
+  .mob-tab-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .nav-actions { gap: 6px; }
+  .nav-search { min-width: 0; }
+  .nav-brand { flex-shrink: 1; min-width: 0; }
+  .btn-icon, .lang-btn, .btn-install-app, .auth-nav-btn { width: 36px; height: 36px; }
+  .auth-nav-btn span, .user-name-text { display: none; }
+  .auth-nav-btn { padding: 0; justify-content: center; border-radius: var(--radius-md); }
+  .btn-install-app span { display: none; }
+  .btn-install-app { padding: 0; justify-content: center; border-radius: var(--radius-md); }
+  .user-profile-btn { height: 36px; padding: 2px 6px; }
+}
+
+/* Small Android <=430: logo-only brand, 34px buttons so all 7 fit even at 320px */
+@media (max-width: 430px) {
+  .nav-container { padding: 0 8px; gap: 6px; }
+  .brand-text { display: none; }
+  .nav-actions { gap: 4px; }
+  .btn-icon, .lang-btn, .btn-install-app, .auth-nav-btn {
+    width: 34px !important; height: 34px !important; padding: 0 !important;
+    justify-content: center; border-radius: var(--radius-md) !important; font-size: 1.05rem;
+  }
+  .user-profile-btn { padding: 2px !important; height: 34px; }
+  .user-profile-btn .ri-arrow-down-s-line { display: none; }
+  .mob-tab-btn { font-size: 0.76rem; gap: 4px; padding: 7px 4px; }
+  .mob-tab-btn i { font-size: 0.9rem; }
+}
+
+@media (max-width: 340px) {
+  .mob-tab-btn i { display: none; }
+}
