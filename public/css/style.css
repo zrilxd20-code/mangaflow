@@ -5448,3 +5448,187 @@ html.scrolled .navbar {
 @media (max-width: 340px) {
   .mob-tab-btn i { display: none; }
 }
+
+
+/* ===================================================
+   v2.7.0 Full UI & UX Polish (Cards, Scrollbars, Modals & Detail)
+   =================================================== */
+
+/* 1. Hide OS Scrollbars on Horizontal Pill & Enrichment Strips (Fade Mask Handles Affordance) */
+.hscroll-fade,
+.pills-scroll,
+.character-strip,
+.rec-strip,
+.trending-type-tabs {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none;
+}
+
+.hscroll-fade::-webkit-scrollbar,
+.pills-scroll::-webkit-scrollbar,
+.character-strip::-webkit-scrollbar,
+.rec-strip::-webkit-scrollbar,
+.trending-type-tabs::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 2. Prevent Trending Rank Ribbon (#1-#10) & Card Badges From Colliding */
+.card-badges {
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.card-badge {
+  max-width: calc(50% - 3px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-rank-ribbon + .card-badges {
+  right: 54px;
+  justify-content: flex-start;
+}
+
+.card-rank-ribbon + .card-badges .card-badge {
+  max-width: 100%;
+}
+
+.card-rank-ribbon + .card-badges .card-badge:nth-child(n+2) {
+  display: none;
+}
+
+/* 3. Flex-Column Modal Layout so Filter & Share Footers Never Clip Off-Screen */
+.modal-box:not(.auth-modal-box) {
+  display: flex;
+  flex-direction: column;
+  max-height: min(88vh, 760px);
+  max-height: min(88dvh, 760px);
+}
+
+.modal-box:not(.auth-modal-box) .modal-header,
+.modal-box:not(.auth-modal-box) .modal-footer {
+  flex-shrink: 0;
+}
+
+.modal-box:not(.auth-modal-box) .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Keep Auth Sparks Away From Subtitle Copy */
+.auth-spark.spark-3 { bottom: 44%; left: 18%; }
+.auth-spark.spark-4 { bottom: 40%; right: 16%; }
+
+/* 4. Manga Detail Clamped Alt-Titles & Collapsible Synopsis */
+.detail-alt-titles {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.detail-alt-titles.is-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+}
+
+.detail-synopsis-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.detail-description {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.detail-description.is-collapsed {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.synopsis-toggle-btn {
+  background: rgba(99, 102, 241, 0.12);
+  border: 1px solid rgba(129, 140, 248, 0.3);
+  color: #a5b4fc;
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 4px 12px;
+  border-radius: var(--radius-full);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.synopsis-toggle-btn:hover {
+  background: rgba(99, 102, 241, 0.24);
+  border-color: rgba(129, 140, 248, 0.55);
+  color: #ffffff;
+}
+
+/* 5. Mobile Polish: Symmetrical Detail Actions, 2-Col Chapter Filters & Side-by-Side Filter Footer */
+@media (max-width: 768px) {
+  .detail-synopsis-wrap {
+    align-items: center;
+    width: 100%;
+  }
+
+  #detail-share-btn {
+    grid-column: 1 / -1;
+  }
+
+  .chapters-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  #chapter-search-input,
+  #chapter-sort-order {
+    grid-column: 1 / -1;
+  }
+
+  .chapters-filters .filter-select {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .search-page-bar .search-input-wrapper input {
+    font-size: 0.94rem;
+    padding: 11px 38px 11px 40px;
+  }
+
+  .search-page-bar .search-icon {
+    left: 14px;
+    font-size: 1.1rem;
+  }
+}
+
+@media (max-width: 560px) {
+  .modal-box:not(.auth-modal-box) {
+    max-height: 86vh;
+    max-height: 86dvh;
+  }
+
+  #filter-modal .modal-footer {
+    display: grid;
+    grid-template-columns: 1fr 1.35fr;
+    gap: 10px;
+    flex-direction: row;
+  }
+}
