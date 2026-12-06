@@ -235,7 +235,7 @@ const app = {
         const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
         if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !e.target?.isContentEditable) {
           e.preventDefault();
-          if (window.innerWidth <= 768) {
+          if (window.innerWidth <= 960) {
             this.toggleMobileSearch(true);
           } else {
             const globalInput = document.getElementById('global-search-input');
