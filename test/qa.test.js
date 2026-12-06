@@ -955,23 +955,26 @@ async function runComprehensiveQA() {
     );
 
     // ---------------------------------------------------------
-    // 9.18 AUDIT KEAMANAN, CIRCUIT BREAKER & RESPONSIVE HEADER POLISH (v2.6.1)
+    // 9.18 AUDIT KEAMANAN, CIRCUIT BREAKER & FULL UI/UX POLISH (v2.7.0)
     // ---------------------------------------------------------
-    console.log('\n📋 [9.18] Pengujian Polishing, Security Hardening & Responsive Header v2.6.1...');
+    console.log('\n📋 [9.18] Pengujian Polishing, Security Hardening & UI/UX Full v2.7.0...');
     const rHealthV26 = await fetch(`${baseUrl}/api/health`);
     const jHealthV26 = await rHealthV26.json();
     assertTest(
-      'Healthcheck v2.6.1 + Upstream Circuit Breakers Aktif & Bebas X-Powered-By',
+      'Healthcheck v2.7.0 + Upstream Circuit Breakers Aktif & Bebas X-Powered-By',
       rHealthV26.status === 200 &&
-      jHealthV26.version === '2.6.1' &&
+      jHealthV26.version === '2.7.0' &&
       typeof jHealthV26.circuitBreakers === 'object' &&
       !rHealthV26.headers.get('x-powered-by')
     );
 
     assertTest(
-      '60/120fps Reader Polish & Responsive Header Fix (rAF Scroll Throttle, DOM Cache, Cache-Busting ?v=2.6.1)',
-      indexHtml.includes('?v=2.6.1') &&
+      '60/120fps Reader Polish & Full UI/UX Fix v2.7.0 (rAF Scroll Throttle, Reader HUD, Cards, Modals & ?v=2.7.0)',
+      indexHtml.includes('?v=2.7.0') &&
       styleCss.includes('v2.6.1 Responsive Header Fix') &&
+      styleCss.includes('v2.7.0 Full UI & UX Polish') &&
+      readerCss.includes('v2.7.0 Responsive Reader HUD Fix') &&
+      appJsContent.includes('cleanSynopsis(') &&
       readerJsContent.includes('_scrollRafPending') &&
       readerJsContent.includes('_stripWraps') &&
       readerJsContent.includes('flushPendingHistory') &&

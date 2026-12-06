@@ -582,6 +582,29 @@ const app = {
     }
   },
 
+  cleanSynopsis(raw) {
+    if (!raw) return '';
+    return String(raw)
+      .replace(/\[\/?\w+(?:=[^\]]*)?\]/g, '')
+      .replace(/\n*\s*---+\s*\*{0,2}(?:Original Webcomic|Official English|Links|Sumber)\b[\s\S]*$/i, '')
+      .replace(/\[<([^>\]]+)>\s*\]\([^)]+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  },
+
+  toggleDetailSynopsis() {
+    const descEl = document.getElementById('detail-description-text');
+    const btnEl = document.getElementById('detail-synopsis-toggle');
+    if (!descEl || !btnEl) return;
+    const collapsed = descEl.classList.toggle('is-collapsed');
+    btnEl.innerHTML = collapsed
+      ? '<span>Baca Selengkapnya</span> <i class="ri-arrow-down-s-line"></i>'
+      : '<span>Sembunyikan</span> <i class="ri-arrow-up-s-line"></i>';
+  },
+
   renderHeroCarousel(items) {
     const container = document.getElementById('hero-container');
     if (!items.length) {
@@ -618,7 +641,7 @@ const app = {
               ${tagsHtml}
             </div>
             <h1 class="hero-title">${this.escapeHtml(item.title)}</h1>
-            <p class="hero-synopsis">${this.escapeHtml((item.description || '').replace(/\[\/?\w+\]/g, ''))}</p>
+            <p class="hero-synopsis">${this.escapeHtml(this.cleanSynopsis(item.description || ''))}</p>
             <div class="hero-actions">
               <button class="btn btn-primary" onclick="app.navigate('manga', { id: '${this.escapeHtml(item.id)}' })">
                 <i class="ri-book-read-line"></i> Mulai Baca
@@ -1051,6 +1074,8 @@ const app = {
         .join('');
 
       const fullCover = this.resolveCoverUrl(manga.coverUrl) || this.getFallbackCoverDataUri(manga.title);
+      const cleanedDesc = this.cleanSynopsis(manga.description || '');
+      const isLongDesc = cleanedDesc.length > 260;
 
       view.innerHTML = `
         <div class="detail-container">
@@ -1064,7 +1089,7 @@ const app = {
               <div class="detail-main-info">
                 <div class="detail-title-badges">${originLabel}</div>
                 <h1 class="detail-title">${this.escapeHtml(manga.title)}</h1>
-                <div class="detail-alt-titles">${(manga.altTitles || []).map((t) => this.escapeHtml(t)).join(' • ')}</div>
+                <div class="detail-alt-titles" title="Klik untuk melihat semua judul alternatif" onclick="this.classList.toggle('is-expanded')">${(manga.altTitles || []).map((t) => this.escapeHtml(t)).join(' • ')}</div>
                 ${authorsHtml ? `<div class="detail-authors-row" id="detail-authors-row">${authorsHtml}</div>` : ''}
 
                 <div class="detail-stats-bar">
@@ -1121,7 +1146,10 @@ const app = {
                   </span>
                 </div>
 
-                <div class="detail-description">${this.escapeHtml((manga.description || '').replace(/\[\/?\w+\]/g, ''))}</div>
+                <div class="detail-synopsis-wrap">
+                  <div class="detail-description ${isLongDesc ? 'is-collapsed' : ''}" id="detail-description-text">${this.escapeHtml(cleanedDesc || 'Belum ada sinopsis untuk judul ini.')}</div>
+                  ${isLongDesc ? `<button type="button" class="synopsis-toggle-btn" id="detail-synopsis-toggle" onclick="app.toggleDetailSynopsis()"><span>Baca Selengkapnya</span> <i class="ri-arrow-down-s-line"></i></button>` : ''}
+                </div>
 
                 <div class="detail-tags-wrap">${tagsHtml}</div>
 
@@ -1143,7 +1171,7 @@ const app = {
                     <span id="detail-like-label">${isLiked ? 'Disukai' : 'Suka'}</span>
                     <span class="like-counter-pill" id="detail-like-count">${likesCount}</span>
                   </button>
-                  <button class="btn btn-secondary" onclick="app.shareManga()">
+                  <button class="btn btn-secondary" id="detail-share-btn" onclick="app.shareManga()">
                     <i class="ri-share-line"></i> Bagikan
                   </button>
                 </div>
@@ -1303,8 +1331,8 @@ const app = {
         const descEl = document.querySelector('#manga-view .detail-description');
         if (descEl) {
           const currText = descEl.textContent.trim();
-          if (!currText || currText === 'No description available.') {
-            descEl.textContent = info.description;
+          if (!currText || currText === 'No description available.' || currText === 'Belum ada sinopsis untuk judul ini.') {
+            descEl.textContent = this.cleanSynopsis(info.description);
           }
         }
       }

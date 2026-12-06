@@ -1242,3 +1242,136 @@
 }
 
 
+
+/* ===================================================
+   v2.7.0 Responsive Reader HUD Fix (Single-Line Truncation & Zero Mobile Clipping)
+   =================================================== */
+.reader-hud-top {
+  gap: 8px;
+}
+
+.reader-hud-left {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.reader-title-info {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.reader-manga-title,
+.reader-chapter-title {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reader-chapter-title {
+  max-width: 260px;
+}
+
+.reader-hud-center {
+  flex: 0 1 240px;
+  min-width: 0;
+}
+
+.reader-hud-right {
+  flex-shrink: 0;
+}
+
+.hud-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1366px) and (min-width: 769px) {
+  .reader-hud-top {
+    padding: 0 14px;
+    gap: 8px;
+  }
+  .reader-hud-left,
+  .reader-hud-right {
+    gap: 6px;
+  }
+  .reader-manga-title,
+  .reader-chapter-title {
+    max-width: 190px;
+  }
+  .hud-select {
+    max-width: 195px;
+    padding: 7px 10px;
+    font-size: 0.82rem;
+  }
+  .hud-btn {
+    padding: 7px 10px;
+    font-size: 0.82rem;
+  }
+}
+
+@media (max-width: 768px) {
+  .reader-manga-title,
+  .reader-chapter-title {
+    max-width: 115px;
+  }
+  .settings-drawer-body {
+    padding-bottom: max(20px, env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (max-width: 480px) {
+  .reader-hud-top {
+    padding: 0 8px;
+    gap: 6px;
+  }
+  .reader-title-info {
+    display: none;
+  }
+  .reader-hud-left {
+    flex: 0 0 auto;
+  }
+  #reader-btn-back {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+  .reader-hud-center {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: none;
+  }
+  #reader-chapter-select {
+    width: 100%;
+    max-width: 100%;
+    height: 34px;
+    padding: 0 6px;
+    font-size: 0.76rem;
+  }
+  .reader-hud-right {
+    gap: 4px;
+  }
+  .reader-hud-right .hud-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 350px) {
+  .reader-hud-top {
+    padding: 0 5px;
+    gap: 4px;
+  }
+  #reader-btn-back,
+  .reader-hud-right .hud-btn {
+    width: 30px;
+    height: 30px;
+    font-size: 0.9rem;
+  }
+  .reader-hud-right {
+    gap: 3px;
+  }
+}

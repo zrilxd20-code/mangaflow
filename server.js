@@ -161,7 +161,7 @@ app.get('/api/health', (req, res) => {
   res.status(200).json({
     success: true,
     status: 'ok',
-    version: '2.6.1',
+    version: '2.7.0',
     uptimeSec: Math.round(process.uptime()),
     storageMode: db.getStorageMode(),
     isServerless,
