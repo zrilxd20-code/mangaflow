@@ -124,6 +124,12 @@ function parseKomikuSearchBlocks(html) {
 
     const comicType = normalizeComicType(typeLabel);
     const tags = [typeLabel, genreLabel, 'Sub Indo'].filter(Boolean);
+    const latestBlocks = [...block.matchAll(/<div class="new1"[^>]*>([\s\S]*?)<\/div>/gi)];
+    const latestRawText = latestBlocks.length > 0
+      ? decodeHtml(latestBlocks[latestBlocks.length - 1][1].replace(/<[^>]+>/g, ' '))
+      : '';
+    const latestChMatch = latestRawText.match(/(?:Chapter|Ch\.?)\s*([\d.]+)/i);
+    const latestChapter = latestChMatch ? latestChMatch[1] : null;
 
     results.push({
       id: `komiku-${slug}`,
@@ -131,9 +137,12 @@ function parseKomikuSearchBlocks(html) {
       slug,
       title,
       altTitles: [],
+      cover: coverUrl,
       coverUrl,
       coverUrlSmall: coverUrl,
       rawCover: rawCover || coverUrl,
+      latestChapter,
+      language: 'id',
       type: typeLabel,
       comicType,
       status: 'ongoing',
@@ -177,6 +186,40 @@ async function searchKomiku(query, page = 1) {
     }
   }
 
+  return {
+    success: true,
+    data: results,
+    total: results.length,
+    source: 'komiku'
+  };
+}
+
+/**
+ * Browse popular or latest Indonesian manga/manhwa/manhua catalog on Komiku
+ * @param {object} [options]
+ */
+async function browseKomiku({ type = 'all', sort = 'popular', page = 1 } = {}) {
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const pagePath = pageNum > 1 ? `page/${pageNum}/` : '';
+  const orderby = sort === 'latest' ? 'modified' : 'meta_value_num';
+  const tipeParam = ['manga', 'manhwa', 'manhua'].includes(type) ? `&tipe=${encodeURIComponent(type)}` : '';
+  const url = `${KOMIKU_API_BASE}/manga/${pagePath}?orderby=${orderby}${tipeParam}`;
+
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': USER_AGENT,
+      Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+      Referer: `${KOMIKU_BASE}/`
+    },
+    signal: AbortSignal.timeout(6500)
+  });
+
+  if (!res.ok) {
+    throw new Error(`Komiku browse HTTP ${res.status}`);
+  }
+
+  const html = await res.text();
+  const results = parseKomikuSearchBlocks(html);
   return {
     success: true,
     data: results,
@@ -357,6 +400,7 @@ async function getKomikuChapter(chapterSlug) {
     const proxyUrl = `/api/proxy/image?url=${encodeURIComponent(imgUrl)}`;
     return {
       page: idx + 1,
+      originalUrl: imgUrl,
       directUrl: proxyUrl,
       proxyUrl,
       dataSaverUrl: proxyUrl,
@@ -379,6 +423,7 @@ async function getKomikuChapter(chapterSlug) {
       chapter: chapterNum,
       title,
       language: 'id',
+      images: rawPages,
       pages,
       totalPages: pages.length,
       source: 'komiku'
@@ -386,8 +431,62 @@ async function getKomikuChapter(chapterSlug) {
   };
 }
 
+// Unified Multi-Provider Adapter Methods (compatible with providers/index.js)
+async function search(query, page = 1) {
+  const res = await searchKomiku(query, page);
+  return res.data || [];
+}
+
+async function getDetail(id) {
+  const res = await getKomikuDetail(id);
+  const d = res?.data || {};
+  return {
+    ...d,
+    synopsis: d.description || 'No synopsis available.',
+    cover: d.coverUrl || '',
+    genres: Array.isArray(d.tags) ? d.tags : [],
+    language: 'id',
+    source: 'komiku',
+    chapters: Array.isArray(d.chapters)
+      ? d.chapters.map((c) => ({
+          ...c,
+          number: String(c.chapter ?? '0'),
+          date: null
+        }))
+      : []
+  };
+}
+
+async function getChapterImages(chapterId) {
+  const res = await getKomikuChapter(chapterId);
+  const d = res?.data || {};
+  const referer = `${KOMIKU_BASE}/`;
+  const images = Array.isArray(d.images)
+    ? d.images
+    : (d.pages || []).map((p) => p.originalUrl || '').filter(Boolean);
+  return {
+    chapterId: d.id || String(chapterId),
+    source: 'komiku',
+    language: 'id',
+    referer,
+    headers: { referer },
+    images,
+    pages: d.pages || []
+  };
+}
+
 module.exports = {
+  key: 'komiku',
+  name: 'Komiku ID',
+  language: 'id',
+  supportedLanguages: ['id'],
+  baseUrl: KOMIKU_BASE,
+  prefix: 'komiku-',
+  search,
+  getDetail,
+  getChapterImages,
   searchKomiku,
+  browseKomiku,
   getKomikuDetail,
   getKomikuChapter
 };

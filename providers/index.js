@@ -1,6 +1,6 @@
 // ===================================================
-// Multi-Language Modular Provider Registry (MangaFlow v2.8.0)
-// Unites ID (Shinigami, Ikiru, Kiryuu, Komikcast), EN (ComicK, WeebCentral, Asura), JP (Rawkuma, Klz9)
+// Multi-Language Modular Provider Registry (MangaFlow v2.8.1)
+// Unites ID (Komiku, Shinigami, Ikiru, Kiryuu, Komikcast), EN (ComicK, WeebCentral, Asura), JP (Rawkuma, Klz9)
 // ===================================================
 
 const ThemesiaScraper = require('./base/ThemesiaScraper');
@@ -17,6 +17,7 @@ const {
   resetAllCircuits
 } = require('./base/providerUtils');
 
+const komiku = require('./komiku');
 const shinigami = require('./shinigami');
 const ikiru = require('./ikiru');
 const comick = require('./comick');
@@ -29,6 +30,7 @@ const asura = new ThemesiaScraper(THEMESIA_PROVIDERS.asura);
 const rawkuma = new ThemesiaScraper(THEMESIA_PROVIDERS.rawkuma);
 
 const PROVIDER_LIST = [
+  komiku,
   shinigami,
   ikiru,
   kiryuu,
@@ -60,6 +62,7 @@ const PROVIDERS = Object.freeze(
 );
 
 const SOURCE_GROUP_LABELS = {
+  komiku: 'Komiku • Sub Indo',
   shinigami: 'Shinigami ID • Sub Indo',
   ikiru: 'Ikiru ID • Sub Indo',
   kiryuu: 'Kiryuu • Sub Indo',
@@ -360,6 +363,7 @@ module.exports = {
   getCircuitStatus,
   resetAllCircuits,
   // Named instances exported directly for convenience & unit tests
+  komiku,
   shinigami,
   ikiru,
   kiryuu,

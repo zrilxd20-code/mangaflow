@@ -11,7 +11,7 @@ const { THEMESIA_PROVIDERS } = require('../providers/base/themesiaConfig');
 
 async function runProviderTests() {
   console.log('\n====================================================');
-  console.log('🌐 MEMULAI PENGUJIAN ARSITEKTUR 9 PROVIDER MULTI-BAHASA');
+  console.log('🌐 MEMULAI PENGUJIAN ARSITEKTUR 10 PROVIDER MULTI-BAHASA');
   console.log('====================================================\n');
 
   let passed = 0;
@@ -165,13 +165,14 @@ async function runProviderTests() {
   // ----------------------------------------------------
   // [3/4] REGISTRY SCHEMA & PROMISE.ALLSETTLED FAULT TOLERANCE
   // ----------------------------------------------------
-  console.log('\n--- [3/4] UJI REGISTRY 9 PROVIDER & ISOLASI ERROR (Promise.allSettled) ---');
+  console.log('\n--- [3/4] UJI REGISTRY 10 PROVIDER & ISOLASI ERROR (Promise.allSettled) ---');
   const allList = providers.listProviders();
   const keys = allList.map((p) => p.key);
-  const expectedKeys = ['shinigami', 'ikiru', 'kiryuu', 'komikcast', 'comick', 'weebcentral', 'asura', 'rawkuma', 'klz9'];
+  const expectedKeys = ['komiku', 'shinigami', 'ikiru', 'kiryuu', 'komikcast', 'comick', 'weebcentral', 'asura', 'rawkuma', 'klz9'];
   assertTest(
-    'Registry Mencakup Seluruh 9 Provider (ID, EN, JP Raw)',
+    'Registry Mencakup Seluruh 10 Provider (ID, EN, JP Raw)',
     expectedKeys.every((k) => keys.includes(k)) &&
+    providers.listProviders('id').some((p) => p.key === 'komiku') &&
     providers.listProviders('id').some((p) => p.key === 'comick') &&
     providers.listProviders('id').some((p) => p.key === 'ikiru') &&
     providers.listProviders('jp').map((p) => p.key).includes('rawkuma') &&
@@ -233,8 +234,41 @@ async function runProviderTests() {
     const rProvList = await fetch(`${baseUrl}/api/providers`);
     const jProvList = await rProvList.json();
     assertTest(
-      'GET /api/providers Mengembalikan Daftar 9 Provider dengan Tag Bahasa (id, en, jp)',
-      rProvList.status === 200 && jProvList.success === true && jProvList.total === 9
+      'GET /api/providers Mengembalikan Daftar 10 Provider dengan Tag Bahasa (id, en, jp)',
+      rProvList.status === 200 && jProvList.success === true && jProvList.total === 10
+    );
+
+    // Live ID (Unified + Browse): Komiku ID
+    const rKmSearch = await fetch(`${baseUrl}/api/providers/komiku/search?q=Solo+Leveling`);
+    const jKmSearch = await rKmSearch.json();
+    const kmItem = (jKmSearch.data || []).find((m) => m.id === 'komiku-solo-leveling-id') || jKmSearch.data?.[0];
+    let kmDetailOk = false;
+    let kmImgOk = false;
+    let kmProxyOk = false;
+    if (kmItem && kmItem.id) {
+      const rKmDet = await fetch(`${baseUrl}/api/providers/komiku/detail/${encodeURIComponent(kmItem.id)}`);
+      const jKmDet = await rKmDet.json();
+      const chKmList = jKmDet.data?.chapters || [];
+      const chKm = chKmList[chKmList.length - 1];
+      kmDetailOk = rKmDet.status === 200 && jKmDet.data?.language === 'id' && chKmList.length >= 100;
+      if (chKm?.id) {
+        const rKmCh = await fetch(`${baseUrl}/api/providers/komiku/chapter/${encodeURIComponent(chKm.id)}`);
+        const jKmCh = await rKmCh.json();
+        const firstUrl = jKmCh.data?.images?.[0];
+        kmImgOk = rKmCh.status === 200 && (jKmCh.data?.images?.length || 0) >= 5 && jKmCh.data?.referer === 'https://komiku.org/';
+        if (firstUrl) {
+          const rKmImg = await fetch(
+            `${baseUrl}/api/proxy/image?url=${encodeURIComponent(firstUrl)}&referer=${encodeURIComponent(jKmCh.data.referer)}`
+          );
+          const ct = rKmImg.headers.get('content-type') || '';
+          kmProxyOk = rKmImg.status === 200 && ct.startsWith('image/');
+        }
+      }
+    }
+    const kmBrowse = await providers.komiku.browseKomiku({ type: 'manhwa', sort: 'popular', page: 1 });
+    assertTest(
+      'Live ID (Komiku Unified & Browse): Search + Detail (100+ Ch) + Proxy + Browse Manhwa (>=5)',
+      Boolean(kmItem) && kmDetailOk && kmImgOk && kmProxyOk && (kmBrowse.data?.length || 0) >= 5
     );
 
     // Live EN: WeebCentral

@@ -161,28 +161,34 @@ app.get('/api/health', (req, res) => {
   res.status(200).json({
     success: true,
     status: 'ok',
-    version: '2.8.0',
+    version: '2.8.1',
     uptimeSec: Math.round(process.uptime()),
     storageMode: db.getStorageMode(),
     isServerless,
-    providers: [
+    providers: Array.from(new Set([
       'mangadex',
       'mangakatana',
       'mangapill',
       'komiku',
       ...Object.keys(providers.PROVIDERS)
-    ],
+    ])),
     circuitBreakers: providers.getCircuitStatus()
   });
 });
 
 app.get('/sitemap.xml', async (req, res) => {
   const host = getPublicBaseUrl(req);
+  const unwrapPool = (key) => {
+    const val = cache.get(key);
+    if (Array.isArray(val)) return val;
+    if (val && Array.isArray(val.data)) return val.data;
+    return [];
+  };
   const pool = [
-    ...(cache.get('trending_manga') || []),
-    ...(cache.get('trending_manga_manhwa') || []),
-    ...(cache.get('trending_manga_manhua') || []),
-    ...(cache.get('latest_manga_1') || [])
+    ...unwrapPool('trending_manga'),
+    ...unwrapPool('trending_manga_manhwa'),
+    ...unwrapPool('trending_manga_manhua'),
+    ...unwrapPool('latest_manga_1')
   ];
 
   const defaultPool = [
@@ -1146,6 +1152,23 @@ async function searchKomikuWithCircuit(queryText, page = 1) {
   }
 }
 
+async function browseKomikuWithCircuit({ type = 'all', sort = 'popular', page = 1 } = {}) {
+  if (providers.isCircuitOpen('komiku.org')) {
+    return { success: false, data: [], skipped: true };
+  }
+  try {
+    const res = await Promise.race([
+      komiku.browseKomiku({ type, sort, page }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Komiku browse timeout')), 5000))
+    ]);
+    providers.recordUpstreamSuccess('komiku.org');
+    return res;
+  } catch (err) {
+    providers.recordUpstreamFailure('komiku.org', err);
+    throw err;
+  }
+}
+
 async function getKomikuDetailWithCircuit(slug) {
   if (providers.isCircuitOpen('komiku.org')) {
     return null;
@@ -1641,8 +1664,57 @@ app.get('/api/trending', async (req, res) => {
       }
 
       const url = `${MANGADEX_API}/manga?${params.toString()}`;
-      const data = await resilientFetch(url);
-      const list = (data.data || []).map(formatManga);
+      const [dexOutcome, komikuOutcome] = await Promise.allSettled([
+        resilientFetch(url),
+        !providers.isCircuitOpen('komiku.org')
+          ? browseKomikuWithCircuit({ type, sort: 'popular', page: 1 })
+          : Promise.resolve({ data: [] })
+      ]);
+
+      if (dexOutcome.status !== 'fulfilled' && (komikuOutcome.status !== 'fulfilled' || !(komikuOutcome.value?.data?.length > 0))) {
+        throw dexOutcome.reason || new Error('Trending server unavailable.');
+      }
+
+      const dexList = dexOutcome.status === 'fulfilled'
+        ? (dexOutcome.value?.data || []).map(formatManga)
+        : [];
+      const komikuList = komikuOutcome.status === 'fulfilled'
+        ? (komikuOutcome.value?.data || [])
+        : [];
+
+      const consumedKomikuIds = new Set();
+      const enrichedDex = dexList.map((dexItem) => {
+        const matched = findBestKomikuMatch(dexItem, komikuList);
+        if (matched && matched.komikuSlug) {
+          consumedKomikuIds.add(matched.id);
+          cache.set(`hybrid_komiku_map_${dexItem.id}`, matched.komikuSlug, 86400);
+          return {
+            ...dexItem,
+            komikuSlug: matched.komikuSlug,
+            hasIndoSub: true,
+            hasCompleteBackup: true,
+            hybridSource: true
+          };
+        }
+        return dexItem;
+      });
+
+      const list = [...enrichedDex];
+      let addedExtra = 0;
+      for (const kItem of komikuList) {
+        if (addedExtra >= 6) break;
+        if (consumedKomikuIds.has(kItem.id)) continue;
+        if (type !== 'all' && kItem.comicType && kItem.comicType !== type) continue;
+        const normK = normalizeTitleForMatch(kItem.title);
+        const alreadyExists = list.some((m) =>
+          [m.title, ...(m.altTitles || [])].map(normalizeTitleForMatch).includes(normK)
+        );
+        if (!alreadyExists) {
+          list.push({ ...kItem, hasIndoSub: true, hasCompleteBackup: true });
+          addedExtra++;
+        }
+      }
+
       cache.set(cacheKey, list, 900); // 15 min
       return list;
     });
@@ -1688,10 +1760,59 @@ app.get('/api/latest', async (req, res) => {
       }
 
       const url = `${MANGADEX_API}/manga?${params.toString()}`;
-      const data = await resilientFetch(url);
-      const list = (data.data || []).map(formatManga);
-      cache.set(cacheKey, list, 600); // 10 min
-      return { data: list, total: data.total };
+      const [dexOutcome, komikuOutcome] = await Promise.allSettled([
+        resilientFetch(url),
+        !providers.isCircuitOpen('komiku.org')
+          ? browseKomikuWithCircuit({ type, sort: 'latest', page })
+          : Promise.resolve({ data: [] })
+      ]);
+
+      if (dexOutcome.status !== 'fulfilled' && (komikuOutcome.status !== 'fulfilled' || !(komikuOutcome.value?.data?.length > 0))) {
+        throw dexOutcome.reason || new Error('Latest updates server unavailable.');
+      }
+
+      const dexRaw = dexOutcome.status === 'fulfilled' ? dexOutcome.value : null;
+      const dexList = (dexRaw?.data || []).map(formatManga);
+      const komikuList = komikuOutcome.status === 'fulfilled'
+        ? (komikuOutcome.value?.data || [])
+        : [];
+
+      const consumedKomikuIds = new Set();
+      const enrichedDex = dexList.map((dexItem) => {
+        const matched = findBestKomikuMatch(dexItem, komikuList);
+        if (matched && matched.komikuSlug) {
+          consumedKomikuIds.add(matched.id);
+          cache.set(`hybrid_komiku_map_${dexItem.id}`, matched.komikuSlug, 86400);
+          return {
+            ...dexItem,
+            komikuSlug: matched.komikuSlug,
+            hasIndoSub: true,
+            hasCompleteBackup: true,
+            hybridSource: true
+          };
+        }
+        return dexItem;
+      });
+
+      const list = [...enrichedDex];
+      let addedExtra = 0;
+      for (const kItem of komikuList) {
+        if (addedExtra >= 6) break;
+        if (consumedKomikuIds.has(kItem.id)) continue;
+        if (type !== 'all' && kItem.comicType && kItem.comicType !== type) continue;
+        const normK = normalizeTitleForMatch(kItem.title);
+        const alreadyExists = list.some((m) =>
+          [m.title, ...(m.altTitles || [])].map(normalizeTitleForMatch).includes(normK)
+        );
+        if (!alreadyExists) {
+          list.push({ ...kItem, hasIndoSub: true, hasCompleteBackup: true });
+          addedExtra++;
+        }
+      }
+
+      const totalCount = Math.max(Number(dexRaw?.total) || 0, list.length);
+      cache.set(cacheKey, { data: list, total: totalCount }, 600); // 10 min
+      return { data: list, total: totalCount };
     });
 
     setEdgeCache(res, 180, 600, 1200);
@@ -1842,23 +1963,33 @@ app.get('/api/hybrid/search', async (req, res) => {
       // Run MangaDex, MangaPill, Komiku, MangaKatana & active multi-lang providers in parallel
       const shouldQueryExtras = Boolean(cleanQ) && !tags;
       const normReqLangs = reqLangList.map((l) => (l === 'ja' ? 'jp' : l));
+      const wantsIdSearch = normReqLangs.length === 0 || normReqLangs.includes('id');
+      const wantsEnSearch = normReqLangs.length === 0 || normReqLangs.includes('en');
+      const wantsJpSearch = normReqLangs.includes('jp');
+      const shouldBrowseKomiku = !cleanQ && !tags && wantsIdSearch;
       const activeHybridSources = [];
-      if (normReqLangs.length === 0 || normReqLangs.includes('id')) activeHybridSources.push('shinigami', 'ikiru', 'kiryuu');
-      if (normReqLangs.length === 0 || normReqLangs.includes('en')) activeHybridSources.push('weebcentral');
-      if (normReqLangs.includes('jp')) activeHybridSources.push('rawkuma');
+      if (wantsIdSearch) activeHybridSources.push('shinigami', 'ikiru', 'kiryuu');
+      if (wantsEnSearch) activeHybridSources.push('weebcentral', 'asura');
+      if (wantsJpSearch) activeHybridSources.push('rawkuma');
 
       const [dexOutcome, pillOutcome, komikuOutcome, mkOutcome, extraProvidersOutcome] = await Promise.allSettled([
         resilientFetch(`${MANGADEX_API}/manga?${params.toString()}`),
-        shouldQueryExtras
+        shouldQueryExtras && wantsEnSearch
           ? Promise.race([
               mangapill.searchMangaPill(cleanQ, pageNum),
               new Promise((_, reject) => setTimeout(() => reject(new Error('MangaPill search timeout')), 4500))
             ])
           : Promise.resolve({ data: [] }),
-        shouldQueryExtras && !providers.isCircuitOpen('komiku.org')
+        shouldQueryExtras && wantsIdSearch && !providers.isCircuitOpen('komiku.org')
           ? searchKomikuWithCircuit(cleanQ, pageNum)
-          : Promise.resolve({ data: [] }),
-        shouldQueryExtras
+          : (shouldBrowseKomiku && !providers.isCircuitOpen('komiku.org')
+              ? browseKomikuWithCircuit({
+                  type: type || 'all',
+                  sort: effectiveSort === 'latest' ? 'latest' : 'popular',
+                  page: pageNum
+                })
+              : Promise.resolve({ data: [] })),
+        shouldQueryExtras && wantsEnSearch
           ? Promise.race([
               mangakatana.searchMangaKatana(cleanQ, pageNum),
               new Promise((_, reject) => setTimeout(() => reject(new Error('MangaKatana search timeout')), 6000))
@@ -1895,16 +2026,18 @@ app.get('/api/hybrid/search', async (req, res) => {
             retryParams.set('title', altQuery);
             const [retryDex, retryKomiku, retryMk, retryExtra] = await Promise.allSettled([
               resilientFetch(`${MANGADEX_API}/manga?${retryParams.toString()}`),
-              !providers.isCircuitOpen('komiku.org')
+              wantsIdSearch && !providers.isCircuitOpen('komiku.org')
                 ? Promise.race([
                     komiku.searchKomiku(altQuery, pageNum),
                     new Promise((_, reject) => setTimeout(() => reject(new Error('Komiku alias timeout')), 4000))
                   ])
                 : Promise.resolve({ data: [] }),
-              Promise.race([
-                mangakatana.searchMangaKatana(altQuery, pageNum),
-                new Promise((_, reject) => setTimeout(() => reject(new Error('MangaKatana alias timeout')), 4500))
-              ]),
+              wantsEnSearch
+                ? Promise.race([
+                    mangakatana.searchMangaKatana(altQuery, pageNum),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('MangaKatana alias timeout')), 4500))
+                  ])
+                : Promise.resolve({ data: [] }),
               activeHybridSources.length > 0
                 ? providers.searchMultiProviders(altQuery, {
                     page: pageNum,
@@ -2057,6 +2190,14 @@ app.get('/api/hybrid/search', async (req, res) => {
             mergedList.push(pillItem);
           }
         }
+      }
+
+      if (wantsIdSearch && !wantsEnSearch) {
+        mergedList.sort((a, b) => {
+          const aId = (a.hasIndoSub || a.language === 'id' || a.source === 'komiku' || a.source === 'shinigami' || a.source === 'ikiru') ? 0 : 1;
+          const bId = (b.hasIndoSub || b.language === 'id' || b.source === 'komiku' || b.source === 'shinigami' || b.source === 'ikiru') ? 0 : 1;
+          return aId - bId;
+        });
       }
 
       const finalData = mergedList.slice(0, limit);
