@@ -926,10 +926,10 @@ async function runComprehensiveQA() {
     const jProvList = await rProvList.json();
     const provKeys = (jProvList.data || []).map((p) => p.key);
     assertTest(
-      'Endpoint /api/providers Aktif untuk 9 Provider (id, en, jp)',
+      'Endpoint /api/providers Aktif untuk 10 Provider (id, en, jp)',
       rProvList.status === 200 &&
       jProvList.success === true &&
-      ['shinigami', 'ikiru', 'kiryuu', 'komikcast', 'comick', 'weebcentral', 'asura', 'rawkuma', 'klz9'].every((k) => provKeys.includes(k))
+      ['komiku', 'shinigami', 'ikiru', 'kiryuu', 'komikcast', 'comick', 'weebcentral', 'asura', 'rawkuma', 'klz9'].every((k) => provKeys.includes(k))
     );
 
     const rProvSearch = await fetch(`${baseUrl}/api/providers/search?q=Solo+Leveling&lang=en`);
@@ -956,39 +956,58 @@ async function runComprehensiveQA() {
     );
 
     // ---------------------------------------------------------
-    // 9.18 AUDIT KEAMANAN, CIRCUIT BREAKER & CLOUD-NATIVE SUB INDO (v2.8.0)
+    // 9.18 AUDIT KEAMANAN, CIRCUIT BREAKER, BROWSE & FILTER SUB INDO (v2.8.1)
     // ---------------------------------------------------------
-    console.log('\n📋 [9.18] Pengujian Security Hardening, Circuit Breaker & Cloud Sub Indo v2.8.0...');
-    const [rHealthV28, rIdProvSearch] = await Promise.all([
+    console.log('\n📋 [9.18] Pengujian Security Hardening, Circuit Breaker, Browse & Filter Sub Indo v2.8.1...');
+    const [rHealthV28, rIdProvSearch, rIdHybridSearch, rIdHybridBrowse] = await Promise.all([
       fetch(`${baseUrl}/api/health`),
-      fetch(`${baseUrl}/api/providers/search?q=Solo+Leveling&lang=id`)
+      fetch(`${baseUrl}/api/providers/search?q=Solo+Leveling&lang=id`),
+      fetch(`${baseUrl}/api/hybrid/search?q=solo+leveling&lang=id`),
+      fetch(`${baseUrl}/api/hybrid/search?lang=id&type=manhwa&limit=20`)
     ]);
-    const [jHealthV28, jIdProvSearch] = await Promise.all([
+    const [jHealthV28, jIdProvSearch, jIdHybridSearch, jIdHybridBrowse] = await Promise.all([
       rHealthV28.json(),
-      rIdProvSearch.json()
+      rIdProvSearch.json(),
+      rIdHybridSearch.json(),
+      rIdHybridBrowse.json()
     ]);
     const idSourcesFound = new Set((jIdProvSearch.data || []).map((m) => m.source));
+    const hasEnLeakOnIdSearch = (jIdHybridSearch.data || []).some(
+      (m) => m.source === 'mangakatana' || m.source === 'mangapill'
+    );
     assertTest(
-      'Healthcheck v2.8.0 + Upstream Circuit Breakers Aktif & Bebas X-Powered-By',
+      'Healthcheck v2.8.1 + Upstream Circuit Breakers Aktif & Bebas X-Powered-By',
       rHealthV28.status === 200 &&
-      jHealthV28.version === '2.8.0' &&
+      jHealthV28.version === '2.8.1' &&
       typeof jHealthV28.circuitBreakers === 'object' &&
       !rHealthV28.headers.get('x-powered-by')
     );
 
     assertTest(
-      'Cloud-Native Sub Indo Search (/api/providers/search?lang=id) Mengembalikan Hasil Live Shinigami & Ikiru',
+      'Cloud-Native Sub Indo Search (/api/providers/search?lang=id) Mengembalikan Hasil Live Komiku, Shinigami & Ikiru',
       rIdProvSearch.status === 200 &&
       jIdProvSearch.success === true &&
       Array.isArray(jIdProvSearch.data) &&
       jIdProvSearch.data.length > 0 &&
+      idSourcesFound.has('komiku') &&
       idSourcesFound.has('shinigami') &&
       idSourcesFound.has('ikiru')
     );
 
     assertTest(
-      'Frontend & Reader Polish v2.8.0 (rAF Scroll Throttle, Reader HUD, Ikiru/Shinigami Proxy & ?v=2.8.0)',
-      indexHtml.includes('?v=2.8.0') &&
+      'Filter & Browse Sub Indo (/api/hybrid/search?lang=id): 0 Kebocoran EN-Only & Browse Manhwa Sub Indo Aktif',
+      rIdHybridSearch.status === 200 &&
+      !hasEnLeakOnIdSearch &&
+      (jIdHybridSearch.data || []).some((m) => m.hasIndoSub || m.source === 'komiku') &&
+      rIdHybridBrowse.status === 200 &&
+      Array.isArray(jIdHybridBrowse.data) &&
+      jIdHybridBrowse.data.length > 0 &&
+      jIdHybridBrowse.data.some((m) => m.source === 'komiku' || m.hasIndoSub)
+    );
+
+    assertTest(
+      'Frontend & Reader Polish v2.8.1 (rAF Scroll Throttle, Reader HUD, Ikiru/Shinigami Proxy & ?v=2.8.1)',
+      indexHtml.includes('?v=2.8.1') &&
       styleCss.includes('v2.6.1 Responsive Header Fix') &&
       styleCss.includes('v2.7.0 Full UI & UX Polish') &&
       readerCss.includes('v2.7.0 Responsive Reader HUD Fix') &&
