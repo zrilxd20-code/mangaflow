@@ -1025,11 +1025,13 @@ const app = {
       const hybridMerged = Boolean(chaptersRes.hybridMerged);
       const addedFromPill = Number(chaptersRes.addedFromPill) || 0;
       const addedFromKomiku = Number(chaptersRes.addedFromKomiku) || 0;
+      const addedFromShinigami = Number(chaptersRes.addedFromShinigami) || 0;
+      const addedFromIkiru = Number(chaptersRes.addedFromIkiru) || 0;
       const addedFromMk = Number(chaptersRes.addedFromMk) || 0;
       const addedFromKiryuu = Number(chaptersRes.addedFromKiryuu) || 0;
       const addedFromWc = Number(chaptersRes.addedFromWc) || 0;
       const addedFromRawkuma = Number(chaptersRes.addedFromRawkuma) || 0;
-      const totalIdAdded = addedFromKomiku + addedFromKiryuu;
+      const totalIdAdded = addedFromKomiku + addedFromShinigami + addedFromIkiru + addedFromKiryuu;
       const totalEnAdded = addedFromPill + addedFromMk + addedFromWc;
       const hybridParts = [];
       if (totalIdAdded > 0) hybridParts.push(`+${totalIdAdded} Ch. Sub Indo`);
@@ -1047,7 +1049,7 @@ const app = {
       const isLiked = social.userLiked || State.isMangaLikedLocally(manga.id);
       const likesCount = Math.max(social.likesCount || 0, isLiked ? 1 : 0);
       const userRating = social.userRating || 0;
-      const isIndoArchive = manga.source === 'komiku' || manga.source === 'kiryuu' || manga.source === 'komikcast' || manga.source === 'shinigami' || String(manga.id).startsWith('komiku-');
+      const isIndoArchive = manga.source === 'komiku' || manga.source === 'kiryuu' || manga.source === 'komikcast' || manga.source === 'shinigami' || manga.source === 'ikiru' || String(manga.id).startsWith('komiku-') || String(manga.id).startsWith('shinigami-') || String(manga.id).startsWith('ikiru-');
       const isRawJpArchive = manga.language === 'jp' || manga.language === 'ja';
       const isArchiveSource = isRawJpArchive || manga.source === 'mangapill' || manga.source === 'mangakatana' || manga.source === 'weebcentral' || manga.source === 'comick' || manga.source === 'asura' || String(manga.id).startsWith('pill-') || String(manga.id).startsWith('mk-');
       const tagsHtml = (manga.tags || [])
@@ -3272,6 +3274,8 @@ const app = {
       trimmed.startsWith('https://mangakatana.com/') ||
       trimmed.startsWith('https://v7.kiryuu.to/') ||
       trimmed.startsWith('https://cdn.kiryuu.io/') ||
+      trimmed.startsWith('https://cdn.shinigami.gg/') ||
+      trimmed.startsWith('https://cdn.ikiru.id/') ||
       trimmed.startsWith('https://temp.compsci88.com/') ||
       trimmed.startsWith('https://meo.comick.pictures/') ||
       trimmed.startsWith('https://rawkuma.net/') ||

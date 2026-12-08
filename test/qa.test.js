@@ -910,6 +910,7 @@ async function runComprehensiveQA() {
       jHealth.providers.includes('kiryuu') &&
       jHealth.providers.includes('komikcast') &&
       jHealth.providers.includes('shinigami') &&
+      jHealth.providers.includes('ikiru') &&
       jHealth.providers.includes('comick') &&
       jHealth.providers.includes('weebcentral') &&
       jHealth.providers.includes('asura') &&
@@ -925,10 +926,10 @@ async function runComprehensiveQA() {
     const jProvList = await rProvList.json();
     const provKeys = (jProvList.data || []).map((p) => p.key);
     assertTest(
-      'Endpoint /api/providers Aktif untuk 8 Provider Baru (id, en, jp)',
+      'Endpoint /api/providers Aktif untuk 9 Provider (id, en, jp)',
       rProvList.status === 200 &&
       jProvList.success === true &&
-      ['kiryuu', 'komikcast', 'shinigami', 'comick', 'weebcentral', 'asura', 'rawkuma', 'klz9'].every((k) => provKeys.includes(k))
+      ['shinigami', 'ikiru', 'kiryuu', 'komikcast', 'comick', 'weebcentral', 'asura', 'rawkuma', 'klz9'].every((k) => provKeys.includes(k))
     );
 
     const rProvSearch = await fetch(`${baseUrl}/api/providers/search?q=Solo+Leveling&lang=en`);
@@ -955,26 +956,45 @@ async function runComprehensiveQA() {
     );
 
     // ---------------------------------------------------------
-    // 9.18 AUDIT KEAMANAN, CIRCUIT BREAKER & FULL UI/UX POLISH (v2.7.0)
+    // 9.18 AUDIT KEAMANAN, CIRCUIT BREAKER & CLOUD-NATIVE SUB INDO (v2.8.0)
     // ---------------------------------------------------------
-    console.log('\n📋 [9.18] Pengujian Polishing, Security Hardening & UI/UX Full v2.7.0...');
-    const rHealthV26 = await fetch(`${baseUrl}/api/health`);
-    const jHealthV26 = await rHealthV26.json();
+    console.log('\n📋 [9.18] Pengujian Security Hardening, Circuit Breaker & Cloud Sub Indo v2.8.0...');
+    const [rHealthV28, rIdProvSearch] = await Promise.all([
+      fetch(`${baseUrl}/api/health`),
+      fetch(`${baseUrl}/api/providers/search?q=Solo+Leveling&lang=id`)
+    ]);
+    const [jHealthV28, jIdProvSearch] = await Promise.all([
+      rHealthV28.json(),
+      rIdProvSearch.json()
+    ]);
+    const idSourcesFound = new Set((jIdProvSearch.data || []).map((m) => m.source));
     assertTest(
-      'Healthcheck v2.7.0 + Upstream Circuit Breakers Aktif & Bebas X-Powered-By',
-      rHealthV26.status === 200 &&
-      jHealthV26.version === '2.7.0' &&
-      typeof jHealthV26.circuitBreakers === 'object' &&
-      !rHealthV26.headers.get('x-powered-by')
+      'Healthcheck v2.8.0 + Upstream Circuit Breakers Aktif & Bebas X-Powered-By',
+      rHealthV28.status === 200 &&
+      jHealthV28.version === '2.8.0' &&
+      typeof jHealthV28.circuitBreakers === 'object' &&
+      !rHealthV28.headers.get('x-powered-by')
     );
 
     assertTest(
-      '60/120fps Reader Polish & Full UI/UX Fix v2.7.0 (rAF Scroll Throttle, Reader HUD, Cards, Modals & ?v=2.7.0)',
-      indexHtml.includes('?v=2.7.0') &&
+      'Cloud-Native Sub Indo Search (/api/providers/search?lang=id) Mengembalikan Hasil Live Shinigami & Ikiru',
+      rIdProvSearch.status === 200 &&
+      jIdProvSearch.success === true &&
+      Array.isArray(jIdProvSearch.data) &&
+      jIdProvSearch.data.length > 0 &&
+      idSourcesFound.has('shinigami') &&
+      idSourcesFound.has('ikiru')
+    );
+
+    assertTest(
+      'Frontend & Reader Polish v2.8.0 (rAF Scroll Throttle, Reader HUD, Ikiru/Shinigami Proxy & ?v=2.8.0)',
+      indexHtml.includes('?v=2.8.0') &&
       styleCss.includes('v2.6.1 Responsive Header Fix') &&
       styleCss.includes('v2.7.0 Full UI & UX Polish') &&
       readerCss.includes('v2.7.0 Responsive Reader HUD Fix') &&
       appJsContent.includes('cleanSynopsis(') &&
+      appJsContent.includes('addedFromShinigami') &&
+      appJsContent.includes('addedFromIkiru') &&
       readerJsContent.includes('_scrollRafPending') &&
       readerJsContent.includes('_stripWraps') &&
       readerJsContent.includes('flushPendingHistory') &&

@@ -1,6 +1,6 @@
 // ===================================================
-// Multi-Language Modular Provider Registry (MangaFlow v2.5.0)
-// Unites ID (Kiryuu, Komikcast, Shinigami), EN (ComicK, WeebCentral, Asura), JP (Rawkuma, Klz9)
+// Multi-Language Modular Provider Registry (MangaFlow v2.8.0)
+// Unites ID (Shinigami, Ikiru, Kiryuu, Komikcast), EN (ComicK, WeebCentral, Asura), JP (Rawkuma, Klz9)
 // ===================================================
 
 const ThemesiaScraper = require('./base/ThemesiaScraper');
@@ -18,6 +18,7 @@ const {
 } = require('./base/providerUtils');
 
 const shinigami = require('./shinigami');
+const ikiru = require('./ikiru');
 const comick = require('./comick');
 const weebcentral = require('./weebcentral');
 const klz9 = require('./klz9');
@@ -28,9 +29,10 @@ const asura = new ThemesiaScraper(THEMESIA_PROVIDERS.asura);
 const rawkuma = new ThemesiaScraper(THEMESIA_PROVIDERS.rawkuma);
 
 const PROVIDER_LIST = [
+  shinigami,
+  ikiru,
   kiryuu,
   komikcast,
-  shinigami,
   comick,
   weebcentral,
   asura,
@@ -58,9 +60,10 @@ const PROVIDERS = Object.freeze(
 );
 
 const SOURCE_GROUP_LABELS = {
+  shinigami: 'Shinigami ID • Sub Indo',
+  ikiru: 'Ikiru ID • Sub Indo',
   kiryuu: 'Kiryuu • Sub Indo',
   komikcast: 'Komikcast • Sub Indo',
-  shinigami: 'Shinigami ID • Sub Indo',
   comick: 'ComicK Multi-Lang',
   weebcentral: 'WeebCentral • EN HD',
   asura: 'Asura Scans • EN',
@@ -252,7 +255,7 @@ async function getProviderDetail(sourceOrId, rawId = '', options = {}) {
   const language = normalizeLangCode(raw.language || meta.language);
   const cover = raw.cover || (raw.rawCover ? buildProxyUrl(raw.rawCover, referer) : '');
   const genres = Array.isArray(raw.genres) ? raw.genres : [];
-  const comicType = inferComicType([raw.title, ...genres]);
+  const comicType = raw.comicType || inferComicType([raw.title, ...genres]);
   const rawChapters = Array.isArray(raw.chapters) ? raw.chapters : [];
 
   const chapters = rawChapters.map((ch) => {
@@ -357,9 +360,10 @@ module.exports = {
   getCircuitStatus,
   resetAllCircuits,
   // Named instances exported directly for convenience & unit tests
+  shinigami,
+  ikiru,
   kiryuu,
   komikcast,
-  shinigami,
   comick,
   weebcentral,
   asura,
