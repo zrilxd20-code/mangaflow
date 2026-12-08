@@ -241,7 +241,7 @@ const Api = {
   },
 
   _matchNewProviderPrefix(id) {
-    const m = String(id || '').match(/^(kiryuu|komikcast|shinigami|comick|weebcentral|asura|rawkuma|klz9)-/);
+    const m = String(id || '').match(/^(kiryuu|komikcast|shinigami|ikiru|comick|weebcentral|asura|rawkuma|klz9)-/);
     return m ? m[1] : null;
   },
 

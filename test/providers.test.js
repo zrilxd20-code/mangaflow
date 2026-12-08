@@ -11,7 +11,7 @@ const { THEMESIA_PROVIDERS } = require('../providers/base/themesiaConfig');
 
 async function runProviderTests() {
   console.log('\n====================================================');
-  console.log('🌐 MEMULAI PENGUJIAN ARSITEKTUR 8 PROVIDER MULTI-BAHASA');
+  console.log('🌐 MEMULAI PENGUJIAN ARSITEKTUR 9 PROVIDER MULTI-BAHASA');
   console.log('====================================================\n');
 
   let passed = 0;
@@ -165,14 +165,15 @@ async function runProviderTests() {
   // ----------------------------------------------------
   // [3/4] REGISTRY SCHEMA & PROMISE.ALLSETTLED FAULT TOLERANCE
   // ----------------------------------------------------
-  console.log('\n--- [3/4] UJI REGISTRY 8 PROVIDER & ISOLASI ERROR (Promise.allSettled) ---');
+  console.log('\n--- [3/4] UJI REGISTRY 9 PROVIDER & ISOLASI ERROR (Promise.allSettled) ---');
   const allList = providers.listProviders();
   const keys = allList.map((p) => p.key);
-  const expectedKeys = ['kiryuu', 'komikcast', 'shinigami', 'comick', 'weebcentral', 'asura', 'rawkuma', 'klz9'];
+  const expectedKeys = ['shinigami', 'ikiru', 'kiryuu', 'komikcast', 'comick', 'weebcentral', 'asura', 'rawkuma', 'klz9'];
   assertTest(
-    'Registry Mencakup Seluruh 8 Provider Baru (ID, EN, JP Raw)',
+    'Registry Mencakup Seluruh 9 Provider (ID, EN, JP Raw)',
     expectedKeys.every((k) => keys.includes(k)) &&
     providers.listProviders('id').some((p) => p.key === 'comick') &&
+    providers.listProviders('id').some((p) => p.key === 'ikiru') &&
     providers.listProviders('jp').map((p) => p.key).includes('rawkuma') &&
     providers.listProviders('jp').map((p) => p.key).includes('klz9')
   );
@@ -232,8 +233,8 @@ async function runProviderTests() {
     const rProvList = await fetch(`${baseUrl}/api/providers`);
     const jProvList = await rProvList.json();
     assertTest(
-      'GET /api/providers Mengembalikan Daftar 8 Provider dengan Tag Bahasa (id, en, jp)',
-      rProvList.status === 200 && jProvList.success === true && jProvList.total === 8
+      'GET /api/providers Mengembalikan Daftar 9 Provider dengan Tag Bahasa (id, en, jp)',
+      rProvList.status === 200 && jProvList.success === true && jProvList.total === 9
     );
 
     // Live EN: WeebCentral
@@ -274,6 +275,69 @@ async function runProviderTests() {
     assertTest(
       'Keamanan Dynamic Referer Proxy: Tolak Referer Privat / Tak Terotorisasi (HTTP 403)',
       rBadRef.status === 403
+    );
+
+    // Live ID (Cloud-Native): Shinigami ID v1 API + CDN Proxy
+    const rShSearch = await fetch(`${baseUrl}/api/providers/shinigami/search?q=Solo+Leveling`);
+    const jShSearch = await rShSearch.json();
+    const shItem = (jShSearch.data || []).find((m) => /^solo leveling$/i.test(m.title)) || jShSearch.data?.[0];
+    let shDetailOk = false;
+    let shImgOk = false;
+    let shProxyOk = false;
+    if (shItem && shItem.id) {
+      const rShDet = await fetch(`${baseUrl}/api/providers/shinigami/detail/${encodeURIComponent(shItem.id)}`);
+      const jShDet = await rShDet.json();
+      const chSh = jShDet.data?.chapters?.[jShDet.data.chapters.length - 1];
+      shDetailOk = rShDet.status === 200 && jShDet.data?.language === 'id' && (jShDet.data?.chapters?.length || 0) >= 100;
+      if (chSh?.id) {
+        const rShCh = await fetch(`${baseUrl}/api/providers/shinigami/chapter/${encodeURIComponent(chSh.id)}`);
+        const jShCh = await rShCh.json();
+        const firstUrl = jShCh.data?.images?.[0];
+        shImgOk = rShCh.status === 200 && (jShCh.data?.images?.length || 0) >= 5 && jShCh.data?.referer === 'https://s1.shinigami.mx/';
+        if (firstUrl) {
+          const rShImg = await fetch(
+            `${baseUrl}/api/proxy/image?url=${encodeURIComponent(firstUrl)}&referer=${encodeURIComponent(jShCh.data.referer)}`
+          );
+          const ct = rShImg.headers.get('content-type') || '';
+          shProxyOk = rShImg.status === 200 && ct.startsWith('image/');
+        }
+      }
+    }
+    assertTest(
+      'Live ID (Shinigami ID v1): Search + Detail Sub Indo (100+ Ch) + Gambar CDN & Proxy',
+      Boolean(shItem) && shDetailOk && shImgOk && shProxyOk
+    );
+
+    // Live ID (Cloud-Native): Ikiru ID API + CDN Proxy
+    const rIkSearch = await fetch(`${baseUrl}/api/providers/ikiru/search?q=Solo+Leveling`);
+    const jIkSearch = await rIkSearch.json();
+    const ikItem = (jIkSearch.data || []).find((m) => m.id === 'ikiru-solo-leveling') || jIkSearch.data?.[0];
+    let ikDetailOk = false;
+    let ikImgOk = false;
+    let ikProxyOk = false;
+    if (ikItem && ikItem.id) {
+      const rIkDet = await fetch(`${baseUrl}/api/providers/ikiru/detail/${encodeURIComponent(ikItem.id)}`);
+      const jIkDet = await rIkDet.json();
+      const chListIk = jIkDet.data?.chapters || [];
+      const chIk = chListIk.find((c) => c.number === '1') || chListIk[chListIk.length - 1];
+      ikDetailOk = rIkDet.status === 200 && jIkDet.data?.language === 'id' && chListIk.length >= 100;
+      if (chIk?.id) {
+        const rIkCh = await fetch(`${baseUrl}/api/providers/ikiru/chapter/${encodeURIComponent(chIk.id)}`);
+        const jIkCh = await rIkCh.json();
+        const firstUrl = jIkCh.data?.images?.[0];
+        ikImgOk = rIkCh.status === 200 && (jIkCh.data?.images?.length || 0) >= 5 && jIkCh.data?.referer === 'https://v1.ikiru.wtf/';
+        if (firstUrl) {
+          const rIkImg = await fetch(
+            `${baseUrl}/api/proxy/image?url=${encodeURIComponent(firstUrl)}&referer=${encodeURIComponent(jIkCh.data.referer)}`
+          );
+          const ct = rIkImg.headers.get('content-type') || '';
+          ikProxyOk = rIkImg.status === 200 && ct.startsWith('image/');
+        }
+      }
+    }
+    assertTest(
+      'Live ID (Ikiru ID API): Search + Detail Sub Indo (100+ Ch) + Gambar CDN & Proxy',
+      Boolean(ikItem) && ikDetailOk && ikImgOk && ikProxyOk
     );
 
     // Live ID: Kiryuu
