@@ -3271,6 +3271,7 @@ const app = {
       trimmed.startsWith('https://img.komiku.org/') ||
       trimmed.startsWith('https://thumbnail.komiku.org/') ||
       trimmed.startsWith('https://img.komiku.id/') ||
+      trimmed.startsWith('https://img.mangaku.top/') ||
       trimmed.startsWith('https://mangakatana.com/') ||
       trimmed.startsWith('https://v7.kiryuu.to/') ||
       trimmed.startsWith('https://cdn.kiryuu.io/') ||

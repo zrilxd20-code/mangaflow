@@ -161,7 +161,7 @@ app.get('/api/health', (req, res) => {
   res.status(200).json({
     success: true,
     status: 'ok',
-    version: '2.8.1',
+    version: '2.8.2',
     uptimeSec: Math.round(process.uptime()),
     storageMode: db.getStorageMode(),
     isServerless,
@@ -786,19 +786,10 @@ function findBestMangaPillMatch(targetManga, pillCandidates = []) {
   return null;
 }
 
-function doesChapterFeedNeedAutoFill(dexChapters = []) {
-  if (!Array.isArray(dexChapters) || dexChapters.length === 0) return true;
+function hasChapterListGaps(chapterList = []) {
+  if (!Array.isArray(chapterList) || chapterList.length === 0) return true;
 
-  const readable = dexChapters.filter((c) => !c.isExternal);
-  if (readable.length === 0) return true;
-
-  const readableKeys = new Set(readable.map((c) => chapterNumberKey(c.chapter)));
-  const hasUncoveredExternal = dexChapters.some(
-    (c) => c.isExternal && !readableKeys.has(chapterNumberKey(c.chapter))
-  );
-  if (hasUncoveredExternal) return true;
-
-  const nums = readable
+  const nums = chapterList
     .map((c) => parseFloat(c.chapter))
     .filter((n) => !Number.isNaN(n) && Number.isFinite(n) && n >= 0);
 
@@ -818,6 +809,32 @@ function doesChapterFeedNeedAutoFill(dexChapters = []) {
   }
 
   return false;
+}
+
+function doesChapterFeedNeedAutoFill(dexChapters = [], requestedLangs = []) {
+  if (!Array.isArray(dexChapters) || dexChapters.length === 0) return true;
+
+  const readable = dexChapters.filter((c) => !c.isExternal);
+  if (readable.length === 0) return true;
+
+  const readableKeys = new Set(readable.map((c) => chapterNumberKey(c.chapter)));
+  const hasUncoveredExternal = dexChapters.some(
+    (c) => c.isExternal && !readableKeys.has(chapterNumberKey(c.chapter))
+  );
+  if (hasUncoveredExternal) return true;
+
+  // Check requested EN subset completeness independently so full ID chapters don't hide missing EN chapters
+  const normLangs = Array.isArray(requestedLangs)
+    ? requestedLangs.map((l) => String(l || '').trim().toLowerCase())
+    : [];
+  if (normLangs.includes('en')) {
+    const enReadable = readable.filter((c) => c.language === 'en');
+    if (hasChapterListGaps(enReadable)) {
+      return true;
+    }
+  }
+
+  return hasChapterListGaps(readable);
 }
 
 function mergeHybridChapters(dexChapters = [], pillChapters = [], order = 'desc', komikuChapters = [], mkChapters = [], extraSets = {}) {
@@ -1193,17 +1210,28 @@ async function searchKomikuAndMatch(dexMeta, queryText) {
   return findBestKomikuMatch(dexMeta, searchRes?.data || []);
 }
 
-async function resolveKomikuMatchForDex(dexId, hintTitle = '') {
-  const mapKey = `hybrid_komiku_map_${dexId}`;
+function pickLatinTitleQueries(titles = []) {
+  const out = [];
+  const seen = new Set();
+  for (const t of titles) {
+    const s = String(t || '').trim();
+    const norm = normalizeTitleForMatch(s);
+    if (s.length >= 3 && s.length <= 65 && /[a-zA-Z]{2,}/.test(s) && norm && !seen.has(norm)) {
+      seen.add(norm);
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+async function resolveSlugMatchForDex({ dexId, hintTitle = '', mapPrefix, slugField, searchAndMatchFn }) {
+  const mapKey = `${mapPrefix}${dexId}`;
   const cachedSlug = cache.get(mapKey);
   if (cachedSlug === '__NONE__') return null;
   if (cachedSlug) return cachedSlug;
 
   let dexMeta = cache.get(`manga_detail_${dexId}`);
-  if (!dexMeta && hintTitle) {
-    dexMeta = { id: dexId, title: hintTitle, altTitles: [], links: {} };
-  }
-  if (!dexMeta) {
+  if (!dexMeta || !Array.isArray(dexMeta.altTitles) || dexMeta.altTitles.length === 0) {
     try {
       const mRes = await resilientFetch(`${MANGADEX_API}/manga/${dexId}?includes[]=cover_art`);
       if (mRes?.data) {
@@ -1213,43 +1241,26 @@ async function resolveKomikuMatchForDex(dexId, hintTitle = '') {
     } catch (_) {}
   }
 
+  if (!dexMeta && hintTitle) {
+    dexMeta = { id: dexId, title: hintTitle, altTitles: [], links: {} };
+  }
   if (!dexMeta || !dexMeta.title) return null;
 
-  const pickLatinQueries = (titles) => {
-    const out = [];
-    const seen = new Set();
-    for (const t of titles) {
-      const s = String(t || '').trim();
-      const norm = normalizeTitleForMatch(s);
-      if (s.length >= 3 && s.length <= 65 && /[a-zA-Z]{2,}/.test(s) && norm && !seen.has(norm)) {
-        seen.add(norm);
-        out.push(s);
-      }
-    }
-    return out;
-  };
-
   try {
-    const triedNorms = new Set();
-    const initialQueries = pickLatinQueries([dexMeta.title, ...(dexMeta.altTitles || [])]).slice(0, 4);
+    const initialQueries = pickLatinTitleQueries([dexMeta.title, ...(dexMeta.altTitles || [])]).slice(0, 5);
+    const triedNorms = new Set(initialQueries.map((q) => normalizeTitleForMatch(q)));
 
-    for (const q of initialQueries) {
-      triedNorms.add(normalizeTitleForMatch(q));
-      const matched = await searchKomikuAndMatch(dexMeta, q).catch(() => null);
-      if (matched && matched.komikuSlug) {
-        cache.set(mapKey, matched.komikuSlug, 86400);
-        return matched.komikuSlug;
+    const initialOutcomes = await Promise.allSettled(
+      initialQueries.map((q) => searchAndMatchFn(dexMeta, q))
+    );
+    let hadTransientError = initialOutcomes.some((o) => o.status === 'rejected');
+
+    for (const outcome of initialOutcomes) {
+      if (outcome.status === 'fulfilled' && outcome.value && outcome.value[slugField]) {
+        const foundSlug = outcome.value[slugField];
+        cache.set(mapKey, foundSlug, 86400);
+        return foundSlug;
       }
-    }
-
-    if (!dexMeta.altTitles || dexMeta.altTitles.length === 0) {
-      try {
-        const mRes = await resilientFetch(`${MANGADEX_API}/manga/${dexId}?includes[]=cover_art`);
-        if (mRes?.data) {
-          dexMeta = formatManga(mRes.data);
-          cache.set(`manga_detail_${dexId}`, dexMeta, 1800);
-        }
-      } catch (_) {}
     }
 
     let extraMeta = cache.get(`manga_enrich_${dexId}`);
@@ -1268,22 +1279,42 @@ async function resolveKomikuMatchForDex(dexId, hintTitle = '') {
       };
     }
 
-    const secondaryQueries = pickLatinQueries([dexMeta.title, ...(dexMeta.altTitles || [])])
+    const secondaryQueries = pickLatinTitleQueries([dexMeta.title, ...(dexMeta.altTitles || [])])
       .filter((q) => !triedNorms.has(normalizeTitleForMatch(q)))
       .slice(0, 3);
 
-    for (const q of secondaryQueries) {
-      const matched = await searchKomikuAndMatch(dexMeta, q).catch(() => null);
-      if (matched && matched.komikuSlug) {
-        cache.set(mapKey, matched.komikuSlug, 86400);
-        return matched.komikuSlug;
+    if (secondaryQueries.length > 0) {
+      const secOutcomes = await Promise.allSettled(
+        secondaryQueries.map((q) => searchAndMatchFn(dexMeta, q))
+      );
+      if (secOutcomes.some((o) => o.status === 'rejected')) {
+        hadTransientError = true;
+      }
+      for (const outcome of secOutcomes) {
+        if (outcome.status === 'fulfilled' && outcome.value && outcome.value[slugField]) {
+          const foundSlug = outcome.value[slugField];
+          cache.set(mapKey, foundSlug, 86400);
+          return foundSlug;
+        }
       }
     }
 
-    cache.set(mapKey, '__NONE__', 1800);
+    if (!hadTransientError) {
+      cache.set(mapKey, '__NONE__', 120);
+    }
   } catch (_) {}
 
   return null;
+}
+
+async function resolveKomikuMatchForDex(dexId, hintTitle = '') {
+  return resolveSlugMatchForDex({
+    dexId,
+    hintTitle,
+    mapPrefix: 'hybrid_komiku_map_',
+    slugField: 'komikuSlug',
+    searchAndMatchFn: searchKomikuAndMatch
+  });
 }
 
 function findBestMangaKatanaMatch(targetManga, mkCandidates = []) {
@@ -1301,96 +1332,13 @@ async function searchMkAndMatch(dexMeta, queryText) {
 }
 
 async function resolveMangaKatanaMatchForDex(dexId, hintTitle = '') {
-  const mapKey = `hybrid_mk_map_${dexId}`;
-  const cachedSlug = cache.get(mapKey);
-  if (cachedSlug === '__NONE__') return null;
-  if (cachedSlug) return cachedSlug;
-
-  let dexMeta = cache.get(`manga_detail_${dexId}`);
-  if (!dexMeta && hintTitle) {
-    dexMeta = { id: dexId, title: hintTitle, altTitles: [], links: {} };
-  }
-  if (!dexMeta) {
-    try {
-      const mRes = await resilientFetch(`${MANGADEX_API}/manga/${dexId}?includes[]=cover_art`);
-      if (mRes?.data) {
-        dexMeta = formatManga(mRes.data);
-        cache.set(`manga_detail_${dexId}`, dexMeta, 1800);
-      }
-    } catch (_) {}
-  }
-
-  if (!dexMeta || !dexMeta.title) return null;
-
-  const pickLatinQueries = (titles) => {
-    const out = [];
-    const seen = new Set();
-    for (const t of titles) {
-      const s = String(t || '').trim();
-      const norm = normalizeTitleForMatch(s);
-      if (s.length >= 3 && s.length <= 65 && /[a-zA-Z]{2,}/.test(s) && norm && !seen.has(norm)) {
-        seen.add(norm);
-        out.push(s);
-      }
-    }
-    return out;
-  };
-
-  try {
-    const triedNorms = new Set();
-    const initialQueries = pickLatinQueries([dexMeta.title, ...(dexMeta.altTitles || [])]).slice(0, 4);
-
-    for (const q of initialQueries) {
-      triedNorms.add(normalizeTitleForMatch(q));
-      const matched = await searchMkAndMatch(dexMeta, q).catch(() => null);
-      if (matched && matched.mkSlug) {
-        cache.set(mapKey, matched.mkSlug, 86400);
-        return matched.mkSlug;
-      }
-    }
-
-    if (!dexMeta.altTitles || dexMeta.altTitles.length === 0) {
-      try {
-        const mRes = await resilientFetch(`${MANGADEX_API}/manga/${dexId}?includes[]=cover_art`);
-        if (mRes?.data) {
-          dexMeta = formatManga(mRes.data);
-          cache.set(`manga_detail_${dexId}`, dexMeta, 1800);
-        }
-      } catch (_) {}
-    }
-
-    let extraMeta = cache.get(`manga_enrich_${dexId}`);
-    if (!extraMeta) {
-      extraMeta = await enrichment.getEnrichedMetadata({
-        title: dexMeta.title,
-        altTitles: dexMeta.altTitles || [],
-        links: dexMeta.links || {}
-      }).catch(() => null);
-    }
-
-    if (extraMeta && Array.isArray(extraMeta.synonyms) && extraMeta.synonyms.length > 0) {
-      dexMeta = {
-        ...dexMeta,
-        altTitles: Array.from(new Set([...(dexMeta.altTitles || []), ...extraMeta.synonyms]))
-      };
-    }
-
-    const secondaryQueries = pickLatinQueries([dexMeta.title, ...(dexMeta.altTitles || [])])
-      .filter((q) => !triedNorms.has(normalizeTitleForMatch(q)))
-      .slice(0, 3);
-
-    for (const q of secondaryQueries) {
-      const matched = await searchMkAndMatch(dexMeta, q).catch(() => null);
-      if (matched && matched.mkSlug) {
-        cache.set(mapKey, matched.mkSlug, 86400);
-        return matched.mkSlug;
-      }
-    }
-
-    cache.set(mapKey, '__NONE__', 1800);
-  } catch (_) {}
-
-  return null;
+  return resolveSlugMatchForDex({
+    dexId,
+    hintTitle,
+    mapPrefix: 'hybrid_mk_map_',
+    slugField: 'mkSlug',
+    searchAndMatchFn: searchMkAndMatch
+  });
 }
 
 async function resolveNewProviderMatchForDex(dexId, providerKey, hintTitle = '') {
@@ -2579,7 +2527,7 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
 
       // Automatically patch missing/external chapters across EN, ID, and JP Raw providers in parallel
       if (enableHybrid) {
-        const needsGeneralFill = doesChapterFeedNeedAutoFill(chapters);
+        const needsGeneralFill = doesChapterFeedNeedAutoFill(chapters, dexLanguages);
         const wantsIndoFill = languages.includes('id') || needsGeneralFill;
         const wantsJpFill = languages.includes('ja') || languages.includes('jp');
 
@@ -3358,6 +3306,8 @@ const PROXY_ALLOWED_HOSTS = [
   'img.komiku.org',
   'thumbnail.komiku.org',
   'komiku.id',
+  'komiku.co.id',
+  'mangaku.top',
   'mangakatana.com',
   'kiryuu.to',
   'kiryuu.io',
@@ -3427,7 +3377,16 @@ function isAllowedProxyHost(host) {
 
 function resolveDefaultReferer(hostname) {
   if (hostname.includes('readdetectiveconan.com') || hostname.includes('mangapill.com')) return 'https://mangapill.com/';
-  if (hostname === 'komiku.org' || hostname.endsWith('.komiku.org') || hostname === 'komiku.id' || hostname.endsWith('.komiku.id')) return 'https://komiku.org/';
+  if (
+    hostname === 'komiku.org' ||
+    hostname.endsWith('.komiku.org') ||
+    hostname === 'komiku.id' ||
+    hostname.endsWith('.komiku.id') ||
+    hostname === 'komiku.co.id' ||
+    hostname.endsWith('.komiku.co.id') ||
+    hostname === 'mangaku.top' ||
+    hostname.endsWith('.mangaku.top')
+  ) return 'https://komiku.org/';
   if (hostname === 'mangakatana.com' || hostname.endsWith('.mangakatana.com')) return 'https://mangakatana.com/';
   if (hostname.includes('weebcentral.com') || hostname.includes('compsci88.com') || hostname.includes('planeptune.us') || hostname.includes('lowee.us')) return 'https://weebcentral.com/';
   if (hostname.includes('kiryuu.')) return 'https://v7.kiryuu.to/';
