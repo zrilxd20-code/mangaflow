@@ -976,9 +976,9 @@ async function runComprehensiveQA() {
       (m) => m.source === 'mangakatana' || m.source === 'mangapill'
     );
     assertTest(
-      'Healthcheck v2.8.1 + Upstream Circuit Breakers Aktif & Bebas X-Powered-By',
+      'Healthcheck v2.8.2 + Upstream Circuit Breakers Aktif & Bebas X-Powered-By',
       rHealthV28.status === 200 &&
-      jHealthV28.version === '2.8.1' &&
+      jHealthV28.version === '2.8.2' &&
       typeof jHealthV28.circuitBreakers === 'object' &&
       !rHealthV28.headers.get('x-powered-by')
     );
@@ -1006,8 +1006,8 @@ async function runComprehensiveQA() {
     );
 
     assertTest(
-      'Frontend & Reader Polish v2.8.1 (rAF Scroll Throttle, Reader HUD, Ikiru/Shinigami Proxy & ?v=2.8.1)',
-      indexHtml.includes('?v=2.8.1') &&
+      'Frontend & Reader Polish v2.8.2 (rAF Scroll Throttle, Reader HUD, Ikiru/Shinigami Proxy & ?v=2.8.2)',
+      indexHtml.includes('?v=2.8.2') &&
       styleCss.includes('v2.6.1 Responsive Header Fix') &&
       styleCss.includes('v2.7.0 Full UI & UX Polish') &&
       readerCss.includes('v2.7.0 Responsive Reader HUD Fix') &&
