@@ -52,6 +52,13 @@ npm start
 ```
 Server akan berjalan di `http://localhost:3000`. Buka browser Anda dan nikmati membaca manga tanpa gangguan!
 
+### 3. Konfigurasi Environment (Opsional tapi Disarankan)
+Salin `.env.example` menjadi `.env`, lalu isi:
+- `MANGAFLOW_SECRET` — kunci rahasia untuk token login. Di production, isi nilai acak yang panjang agar sesi login tetap valid di semua instance. Jika kosong, aplikasi membuat secret acak di `data/secret.key`.
+- `KV_REST_API_URL` / `KV_REST_API_TOKEN` — opsional, untuk database cloud (Upstash / Vercel KV).
+
+Folder `data/` (database user dan secret) tidak ikut git. Jangan commit data pribadi.
+
 ---
 
 ## 📁 Struktur Proyek

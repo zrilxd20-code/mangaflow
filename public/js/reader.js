@@ -1044,6 +1044,42 @@ const Reader = {
 
     this._stripWraps = Array.from(strip.querySelectorAll('.strip-page-wrap'));
 
+    // End-of-chapter card with quick actions
+    const endCard = document.createElement('div');
+    endCard.className = 'reader-end-card';
+
+    const endLabel = document.createElement('div');
+    endLabel.className = 'reader-end-label';
+    endLabel.textContent = `Chapter ${this.chapterData.chapter || '0'} selesai`;
+    endCard.appendChild(endLabel);
+
+    const endActions = document.createElement('div');
+    endActions.className = 'reader-end-actions';
+
+    const prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.className = 'btn btn-secondary';
+    prevBtn.innerHTML = '<i class="ri-arrow-left-line"></i> Chapter Sebelumnya';
+    prevBtn.onclick = () => this.navigateChapter(-1);
+
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'btn btn-primary';
+    nextBtn.innerHTML = 'Chapter Berikutnya <i class="ri-arrow-right-line"></i>';
+    nextBtn.onclick = () => this.navigateChapter(1);
+
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'btn btn-secondary';
+    backBtn.innerHTML = '<i class="ri-book-open-line"></i> Kembali ke Detail';
+    backBtn.onclick = () => this.close();
+
+    endActions.appendChild(prevBtn);
+    endActions.appendChild(nextBtn);
+    endActions.appendChild(backBtn);
+    endCard.appendChild(endActions);
+    strip.appendChild(endCard);
+
     if (this.currentPage <= 1) {
       this.elements.workspace.scrollTop = 0;
     } else {

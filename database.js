@@ -15,7 +15,28 @@ const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTI
 const DATA_DIR = isServerless ? path.join(os.tmpdir(), 'mangaflow_data') : path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const SEED_DB_FILE = path.join(__dirname, 'data', 'db.json');
-const TOKEN_SECRET = process.env.MANGAFLOW_SECRET || 'mangaflow-serverless-hmac-secret-v1';
+// Use MANGAFLOW_SECRET from env. If it is not set, generate a random secret
+// and save it in the data folder. No hardcoded fallback secret.
+const TOKEN_SECRET = (() => {
+  if (process.env.MANGAFLOW_SECRET) return process.env.MANGAFLOW_SECRET;
+  const secretFile = path.join(DATA_DIR, 'secret.key');
+  if (isServerless || process.env.NODE_ENV === 'production') {
+    console.warn('[Auth] MANGAFLOW_SECRET belum di-set. Memakai secret acak lokal; set env MANGAFLOW_SECRET agar token login konsisten antar instance.');
+  }
+  try {
+    if (fs.existsSync(secretFile)) {
+      const saved = fs.readFileSync(secretFile, 'utf8').trim();
+      if (saved) return saved;
+    }
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const generated = crypto.randomBytes(48).toString('hex');
+    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+    return generated;
+  } catch (err) {
+    console.warn('[Auth] Cannot save token secret, using temporary secret:', err.message);
+    return crypto.randomBytes(48).toString('hex');
+  }
+})();
 
 // Optional Cloud KV / REST Configuration (Vercel KV / Upstash Redis / Custom REST)
 const CLOUD_KV_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || process.env.MANGAFLOW_CLOUD_DB_URL || '';

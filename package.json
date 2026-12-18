@@ -1,11 +1,13 @@
 {
   "name": "mangaflow",
-  "version": "1.0.0",
+  "version": "2.8.3",
   "description": "Modern & Minimalist Online Manga Reader",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/security.test.js && node test/mangapill.test.js && node test/providers.test.js && node test/qa.test.js"
+    "test": "node test/security.test.js && node test/mangapill.test.js && node test/providers.test.js && node test/qa.test.js",
+    "test:offline": "node test/security.test.js",
+    "test:live": "node test/mangapill.test.js && node test/providers.test.js && node test/qa.test.js"
   },
   "keywords": [],
   "author": "",

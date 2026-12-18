@@ -345,20 +345,40 @@ const app = {
     window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
   },
 
-  syncDocumentTitle(customTitle = '') {
+  syncDocumentTitle(customTitle = '', customDescription = '') {
     const defaultTitle = 'MangaFlow - Baca Manga Online Modern & Minimalis';
+    const defaultDesc = 'Platform baca manga, manhwa, dan manhua online dengan tampilan modern minimalis, cepat, bebas iklan mengganggu, dan anti-gagal.';
+    let description = defaultDesc;
+
     if (customTitle) {
       document.title = `${customTitle} | MangaFlow`;
-      return;
+      const cleanDesc = String(customDescription || '')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      description = cleanDesc
+        ? cleanDesc.slice(0, 160)
+        : `Baca ${customTitle} sub Indo, English, dan bahasa lainnya lengkap di MangaFlow.`;
+    } else {
+      const map = {
+        home: defaultTitle,
+        latest: 'Update Manga Terbaru | MangaFlow',
+        library: 'Koleksi Favorit | MangaFlow',
+        history: 'Riwayat Membaca | MangaFlow',
+        search: 'Jelajahi & Cari Komik | MangaFlow'
+      };
+      document.title = map[this.currentView] || defaultTitle;
     }
-    const map = {
-      home: defaultTitle,
-      latest: 'Update Manga Terbaru | MangaFlow',
-      library: 'Koleksi Favorit | MangaFlow',
-      history: 'Riwayat Membaca | MangaFlow',
-      search: 'Jelajahi & Cari Komik | MangaFlow'
+
+    const setMeta = (selector, attr, value) => {
+      const el = document.querySelector(selector);
+      if (el) el.setAttribute(attr, value);
     };
-    document.title = map[this.currentView] || defaultTitle;
+    setMeta('meta[name="description"]', 'content', description);
+    setMeta('meta[property="og:title"]', 'content', document.title);
+    setMeta('meta[property="og:description"]', 'content', description);
+    setMeta('meta[name="twitter:title"]', 'content', document.title);
+    setMeta('meta[name="twitter:description"]', 'content', description);
   },
 
   initRouter() {
@@ -1041,7 +1061,7 @@ const app = {
       const social = socialRes?.data || { likesCount: 0, userLiked: false, ratingAvg: null, ratingCount: 0, userRating: null, comments: [] };
       this.selectedManga = manga;
       this.currentMangaSocial = social;
-      this.syncDocumentTitle(manga.title);
+      this.syncDocumentTitle(manga.title, manga.description);
 
       const lastReadEntry = State.getHistory().find((h) => h.mangaId === manga.id);
 

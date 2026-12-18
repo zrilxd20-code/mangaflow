@@ -5632,3 +5632,32 @@ html.scrolled .navbar {
     flex-direction: row;
   }
 }
+
+/* Offline status banner */
+.offline-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 14px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.92);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.45);
+  backdrop-filter: blur(10px);
+  text-align: center;
+}
+
+.offline-banner[hidden] {
+  display: none;
+}
+
+html.is-offline body {
+  padding-top: 34px;
+}

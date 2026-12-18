@@ -2,17 +2,17 @@
 // MangaFlow Service Worker (PWA & Network-First Freshness)
 // ===================================================
 
-const CACHE_NAME = 'mangaflow-v2.8.2';
+const CACHE_NAME = 'mangaflow-v2.8.3';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
-  '/css/style.css?v=2.8.2',
-  '/css/reader.css?v=2.8.2',
-  '/js/state.js?v=2.8.2',
-  '/js/api.js?v=2.8.2',
-  '/js/reader.js?v=2.8.2',
-  '/js/app.js?v=2.8.2',
-  '/favicon.svg?v=2.8.2',
+  '/css/style.css?v=2.8.3',
+  '/css/reader.css?v=2.8.3',
+  '/js/state.js?v=2.8.3',
+  '/js/api.js?v=2.8.3',
+  '/js/reader.js?v=2.8.3',
+  '/js/app.js?v=2.8.3',
+  '/favicon.svg?v=2.8.3',
   '/og-banner.jpg',
   '/manifest.json'
 ];

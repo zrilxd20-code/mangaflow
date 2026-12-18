@@ -520,7 +520,16 @@ const State = {
 
 // Global Online/Offline Network Resilience Handlers
 if (typeof window !== 'undefined') {
+  const updateOfflineBanner = () => {
+    const banner = document.getElementById('offline-banner');
+    if (!banner) return;
+    const isOffline = navigator.onLine === false;
+    banner.hidden = !isOffline;
+    document.documentElement.classList.toggle('is-offline', isOffline);
+  };
+
   window.addEventListener('online', () => {
+    updateOfflineBanner();
     State.triggerBackgroundSync();
     if (typeof app !== 'undefined' && app.showToast) {
       app.showToast('Koneksi internet pulih. Data tersinkronisasi.');
@@ -528,10 +537,17 @@ if (typeof window !== 'undefined') {
   });
 
   window.addEventListener('offline', () => {
+    updateOfflineBanner();
     if (typeof app !== 'undefined' && app.showToast) {
       app.showToast('Koneksi terputus. Mode baca lokal aktif.');
     }
   });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', updateOfflineBanner);
+  } else {
+    updateOfflineBanner();
+  }
 }
 
 State.init();
