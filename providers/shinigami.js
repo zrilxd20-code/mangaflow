@@ -125,7 +125,7 @@ class ShinigamiProvider {
     const collected = [];
     const seenIds = new Set();
     let cursor = '';
-    const maxPages = 15;
+    const maxPages = 50;
 
     for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
       const qs = cursor

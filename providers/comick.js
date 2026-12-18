@@ -12,6 +12,13 @@ const COMICK_API_MIRRORS = ['https://api.comick.io', 'https://api.comick.fun'];
 const COMICK_REFERER = 'https://comick.io/';
 const COMICK_IMG_CDN = 'https://meo.comick.pictures';
 
+function mapComicType(country) {
+  const c = String(country || '').trim().toLowerCase();
+  if (c === 'kr' || c === 'ko' || c === 'korea' || c === 'south korea') return 'manhwa';
+  if (c === 'cn' || c === 'zh' || c === 'tw' || c === 'china' || c === 'taiwan') return 'manhua';
+  return 'manga';
+}
+
 class ComickProvider {
   constructor() {
     this.key = 'comick';
@@ -76,6 +83,7 @@ class ComickProvider {
           cover: rawCover ? buildProxyUrl(rawCover, COMICK_REFERER) : '',
           rawCover,
           latestChapter: item.last_chapter != null ? String(item.last_chapter) : null,
+          comicType: mapComicType(item.country || item.original_language),
           language: outLang,
           source: this.key
         };
@@ -103,14 +111,36 @@ class ComickProvider {
       ? options.lang
       : 'en,id';
 
-    let chJson = { chapters: [] };
-    try {
-      chJson = await this.fetchComickApi(
-        `/comic/${encodeURIComponent(hid)}/chapters?lang=${encodeURIComponent(targetLang)}&limit=300&page=1`
-      );
-    } catch (_) {}
+    // Paginate through all chapters so long series (300+ chapters, EN + ID) stay complete
+    const rawChapters = [];
+    const seenChapterKeys = new Set();
+    const perPage = 100;
+    const maxPages = 25;
+    let expectedTotal = null;
+    for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+      let chJson = { chapters: [] };
+      try {
+        chJson = await this.fetchComickApi(
+          `/comic/${encodeURIComponent(hid)}/chapters?lang=${encodeURIComponent(targetLang)}&limit=${perPage}&page=${pageNum}`
+        );
+      } catch (_) {
+        break;
+      }
+      const rows = Array.isArray(chJson?.chapters) ? chJson.chapters : [];
+      const total = Number(chJson?.total);
+      if (Number.isFinite(total) && total > 0) expectedTotal = total;
 
-    const rawChapters = Array.isArray(chJson?.chapters) ? chJson.chapters : [];
+      let addedOnPage = 0;
+      for (const ch of rows) {
+        const key = ch?.hid || `${ch?.chap}-${ch?.lang}-${ch?.vol}`;
+        if (!key || seenChapterKeys.has(key)) continue;
+        seenChapterKeys.add(key);
+        rawChapters.push(ch);
+        addedOnPage++;
+      }
+      if (rows.length < perPage || addedOnPage === 0) break;
+      if (expectedTotal && rawChapters.length >= expectedTotal) break;
+    }
     const altTitles = Array.isArray(comic.md_titles)
       ? comic.md_titles.map((t) => decodeHtmlEntities(t?.title || '')).filter(Boolean)
       : [];
@@ -132,6 +162,8 @@ class ComickProvider {
       rawCover,
       status,
       genres,
+      comicType: mapComicType(comic.country),
+      year: comic.year || null,
       language: options.lang === 'id' ? 'id' : this.language,
       source: this.key,
       chapters: rawChapters.map((ch) => {

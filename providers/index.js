@@ -186,8 +186,10 @@ async function searchMultiProviders(query, options = {}) {
 
   for (const meta of selected) {
     if (skipOpenCircuits) {
-      const hostKey = getHostCircuitKey(meta.baseUrl);
-      if (hostKey && isCircuitOpen(hostKey)) {
+      const hostKeys = [meta.baseUrl, meta.scraper && meta.scraper.apiBase]
+        .filter(Boolean)
+        .map((u) => getHostCircuitKey(u));
+      if (hostKeys.some((hostKey) => hostKey && isCircuitOpen(hostKey))) {
         providerErrors[meta.key] = 'Circuit open (cooldown)';
         continue;
       }
@@ -290,6 +292,7 @@ async function getProviderDetail(sourceOrId, rawId = '', options = {}) {
     synopsis: raw.synopsis || 'No synopsis available.',
     cover,
     status: raw.status || 'ongoing',
+    year: raw.year ?? null,
     genres,
     language,
     source: meta.key,

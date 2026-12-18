@@ -20,40 +20,93 @@ const enrichment = require('./providers/enrichment');
 // ----------------------------------------------------
 const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const dnsCache = new Map();
+const dohInflight = new Map();
 const DEFAULT_MANGADEX_IPS = ['45.129.229.1', '45.129.229.2'];
+const DOH_PREFETCH_HOSTS = [
+  'api.mangadex.org', 'uploads.mangadex.org',
+  'mangapill.com', 'cdn.readdetectiveconan.com',
+  'komiku.org', 'api.komiku.org', 'img.komiku.org', 'thumbnail.komiku.org', 'mangaku.top',
+  'mangakatana.com',
+  'api.shinigami.io', 's1.shinigami.mx', 'cdn.shinigami.gg',
+  'v1.ikiru.wtf', 'cdn.ikiru.id',
+  'v7.kiryuu.to', 'cdn.kiryuu.io',
+  'komikcast.bz',
+  'api.comick.io', 'meo.comick.pictures',
+  'weebcentral.com', 'temp.compsci88.com',
+  'asurascans.com',
+  'rawkuma.net', 'cdn.rawkuma.com',
+  'old.klz9.com', 'klz9.com',
+  'graphql.anilist.co', 'kitsu.io', 'api.mangaupdates.com'
+];
 
-async function resolveDoH(hostname) {
-  try {
-    const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=A`, {
-      headers: { Accept: 'application/dns-json' },
-      signal: AbortSignal.timeout(3500)
-    });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.Answer && json.Answer.length > 0) {
-        const ips = json.Answer.filter((a) => a.type === 1 && a.data).map((a) => a.data);
+async function resolveDoH(hostname, type = 'A') {
+  const cacheKey = `${hostname}:${type}`;
+  const cached = dnsCache.get(cacheKey);
+  if (cached && cached.ips && cached.ips.length > 0 && cached.expiresAt > Date.now()) {
+    return cached.ips;
+  }
+  if (dohInflight.has(cacheKey)) return dohInflight.get(cacheKey);
+
+  const task = (async () => {
+    const wantType = type === 'AAAA' ? 28 : (type === 'CNAME' ? 5 : 1);
+    const endpoints = [
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=${type}`,
+      `https://dns.google/resolve?name=${encodeURIComponent(hostname)}&type=${type}`
+    ];
+    for (const endpoint of endpoints) {
+      try {
+        const res = await fetch(endpoint, {
+          headers: { Accept: 'application/dns-json' },
+          signal: AbortSignal.timeout(3500)
+        });
+        if (!res.ok) continue;
+        const json = await res.json();
+        const ips = (json.Answer || [])
+          .filter((a) => a.type === wantType && a.data)
+          .map((a) => a.data);
         if (ips.length > 0) {
-          dnsCache.set(hostname, { ips, expiresAt: Date.now() + 3600 * 1000 });
+          dnsCache.set(cacheKey, { ips, expiresAt: Date.now() + 3600 * 1000 });
           return ips;
         }
-      }
+      } catch (_) {}
     }
-  } catch (_) {}
-  return null;
+    return null;
+  })().finally(() => dohInflight.delete(cacheKey));
+
+  dohInflight.set(cacheKey, task);
+  return task;
+}
+
+function isLoopbackOrPrivateAddress(addr) {
+  const s = String(addr || '').toLowerCase();
+  if (!s) return true;
+  return (
+    s === '::1' ||
+    s === '::' ||
+    s === '0.0.0.0' ||
+    s === 'localhost' ||
+    /^127\./.test(s) ||
+    /^10\./.test(s) ||
+    /^192\.168\./.test(s) ||
+    /^169\.254\./.test(s) ||
+    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(s) ||
+    /^::ffff:127\./.test(s)
+  );
 }
 
 if (!isServerless) {
-  // Prefetch and periodically refresh DoH cache for local ISP bypass
-  const prefetchTimeout = setTimeout(() => {
-    resolveDoH('api.mangadex.org').catch(() => {});
-    resolveDoH('uploads.mangadex.org').catch(() => {});
-  }, 10);
+  // Prefetch and periodically refresh DoH cache for local ISP/DNS hijack bypass
+  const prefetchHosts = Array.from(new Set(DOH_PREFETCH_HOSTS));
+  const prefetchAll = () => {
+    for (const h of prefetchHosts) {
+      resolveDoH(h).catch(() => {});
+      resolveDoH(h, 'AAAA').catch(() => {});
+    }
+  };
+  const prefetchTimeout = setTimeout(prefetchAll, 10);
   if (prefetchTimeout.unref) prefetchTimeout.unref();
 
-  const prefetchInterval = setInterval(() => {
-    resolveDoH('api.mangadex.org').catch(() => {});
-    resolveDoH('uploads.mangadex.org').catch(() => {});
-  }, 3600 * 1000);
+  const prefetchInterval = setInterval(prefetchAll, 3600 * 1000);
   if (prefetchInterval.unref) prefetchInterval.unref();
 
   const origLookup = dns.lookup;
@@ -61,17 +114,55 @@ if (!isServerless) {
     if (typeof options === 'function') {
       callback = options;
       options = {};
+    } else if (typeof options === 'number') {
+      options = { family: options };
     }
-    if (hostname && (hostname === 'mangadex.org' || hostname.endsWith('.mangadex.org'))) {
-      const cached = dnsCache.get(hostname);
-      const resolvedIPs = cached && cached.ips && cached.ips.length > 0 ? cached.ips : DEFAULT_MANGADEX_IPS;
-      const ipRecords = resolvedIPs.map((ip) => ({ address: ip, family: 4 }));
-      if (options && options.all) {
-        return callback(null, ipRecords);
+    const opts = options || {};
+
+    // Never intercept local/private or DoH resolver hosts themselves (prevents recursion)
+    const hostLower = String(hostname || '').toLowerCase();
+    const skipDoH =
+      !hostLower ||
+      hostLower === 'localhost' ||
+      hostLower.endsWith('.local') ||
+      hostLower === 'cloudflare-dns.com' ||
+      hostLower === 'dns.google' ||
+      /^[\d.:[\]]+$/.test(hostLower);
+
+    if (skipDoH) {
+      return origLookup.call(dns, hostname, opts, callback);
+    }
+
+    origLookup.call(dns, hostname, { ...opts }, (err, address, family) => {
+      const records = Array.isArray(address)
+        ? address
+        : (err || !address ? [] : [{ address, family }]);
+      const usable = !err && records.length > 0 && records.every((r) => !isLoopbackOrPrivateAddress(r && r.address));
+      if (usable) {
+        if (opts.all) return callback(null, records);
+        return callback(null, records[0].address, records[0].family);
       }
-      return callback(null, ipRecords[0].address, ipRecords[0].family);
-    }
-    return origLookup(hostname, options, callback);
+
+      const queryType = opts.family === 6 ? 'AAAA' : 'A';
+      resolveDoH(hostname, queryType).then((ips) => {
+        let finalIps = ips;
+        if ((!finalIps || finalIps.length === 0) && (hostLower === 'mangadex.org' || hostLower.endsWith('.mangadex.org'))) {
+          finalIps = DEFAULT_MANGADEX_IPS;
+        }
+        if (finalIps && finalIps.length > 0) {
+          const recs = finalIps.map((ip) => ({ address: ip, family: String(ip).includes(':') ? 6 : 4 }));
+          if (opts.all) return callback(null, recs);
+          return callback(null, recs[0].address, recs[0].family);
+        }
+        if (err) return callback(err);
+        if (opts.all) return callback(null, records);
+        return callback(null, records[0] && records[0].address, records[0] && records[0].family);
+      }).catch(() => {
+        if (err) return callback(err);
+        if (opts.all) return callback(null, records);
+        return callback(null, records[0] && records[0].address, records[0] && records[0].family);
+      });
+    });
   };
 }
 
@@ -843,7 +934,11 @@ function mergeHybridChapters(dexChapters = [], pillChapters = [], order = 'desc'
     ikiruChapters = [],
     kiryuuChapters = [],
     wcChapters = [],
-    rawkumaChapters = []
+    rawkumaChapters = [],
+    komikcastChapters = [],
+    asuraChapters = [],
+    comickChapters = [],
+    klz9Chapters = []
   } = extraSets || {};
 
   const readableDex = dexChapters
@@ -1000,6 +1095,40 @@ function mergeHybridChapters(dexChapters = [], pillChapters = [], order = 'desc'
     }
   }
 
+  const injectProviderChapters = (list, targetKeys, sourceKey, language, groupLabel, chapterField = 'chapter') => {
+    const injected = [];
+    for (const ch of (list || [])) {
+      const rawNum = chapterField === 'number' ? (ch.number ?? ch.chapter) : (ch.chapter ?? ch.number);
+      const key = chapterNumberKey(rawNum);
+      if (!key || targetKeys.has(key)) continue;
+      targetKeys.add(key);
+      allReadableKeys.add(key);
+      injected.push({
+        ...ch,
+        chapter: String(rawNum ?? '0'),
+        language,
+        group: groupLabel,
+        isHybridFill: true,
+        source: sourceKey
+      });
+    }
+    return injected;
+  };
+
+  const injectedKomikcast = injectProviderChapters(komikcastChapters, readableIdKeys, 'komikcast', 'id', 'Auto-Fill • Komikcast Sub Indo', 'number');
+  const injectedAsura = injectProviderChapters(asuraChapters, readableEnKeys, 'asura', 'en', 'Auto-Fill • Asura EN', 'number');
+  const injectedKlz9 = injectProviderChapters(klz9Chapters, readableJpKeys, 'klz9', 'jp', 'Auto-Fill • Klz9 Raw JP', 'number');
+
+  const comickIdChapters = [];
+  const comickEnChapters = [];
+  for (const cCh of (comickChapters || [])) {
+    const chLang = String(cCh.language || 'en').toLowerCase();
+    if (chLang === 'id') comickIdChapters.push(cCh);
+    else comickEnChapters.push(cCh);
+  }
+  const injectedComickId = injectProviderChapters(comickIdChapters, readableIdKeys, 'comick', 'id', 'Auto-Fill • ComicK Sub Indo');
+  const injectedComickEn = injectProviderChapters(comickEnChapters, readableEnKeys, 'comick', 'en', 'Auto-Fill • ComicK EN');
+
   const remainingExternal = dexChapters.filter(
     (c) => c.isExternal && !allReadableKeys.has(chapterNumberKey(c.chapter))
   );
@@ -1010,10 +1139,15 @@ function mergeHybridChapters(dexChapters = [], pillChapters = [], order = 'desc'
     ...injectedShinigami,
     ...injectedIkiru,
     ...injectedKiryuu,
+    ...injectedKomikcast,
     ...injectedPill,
     ...injectedMk,
     ...injectedWc,
+    ...injectedAsura,
+    ...injectedComickId,
+    ...injectedComickEn,
     ...injectedRawkuma,
+    ...injectedKlz9,
     ...remainingExternal
   ];
   const langRank = { id: 0, en: 1, jp: 2, ja: 2 };
@@ -1040,7 +1174,11 @@ function mergeHybridChapters(dexChapters = [], pillChapters = [], order = 'desc'
     addedFromMk: injectedMk.length,
     addedFromKiryuu: injectedKiryuu.length,
     addedFromWc: injectedWc.length,
-    addedFromRawkuma: injectedRawkuma.length
+    addedFromRawkuma: injectedRawkuma.length,
+    addedFromKomikcast: injectedKomikcast.length,
+    addedFromAsura: injectedAsura.length,
+    addedFromComick: injectedComickId.length + injectedComickEn.length,
+    addedFromKlz9: injectedKlz9.length
   };
 }
 
@@ -1916,9 +2054,10 @@ app.get('/api/hybrid/search', async (req, res) => {
       const wantsJpSearch = normReqLangs.includes('jp');
       const shouldBrowseKomiku = !cleanQ && !tags && wantsIdSearch;
       const activeHybridSources = [];
-      if (wantsIdSearch) activeHybridSources.push('shinigami', 'ikiru', 'kiryuu');
+      if (wantsIdSearch) activeHybridSources.push('shinigami', 'ikiru', 'kiryuu', 'komikcast');
       if (wantsEnSearch) activeHybridSources.push('weebcentral', 'asura');
-      if (wantsJpSearch) activeHybridSources.push('rawkuma');
+      if (wantsIdSearch || wantsEnSearch) activeHybridSources.push('comick');
+      if (wantsJpSearch) activeHybridSources.push('rawkuma', 'klz9');
 
       const [dexOutcome, pillOutcome, komikuOutcome, mkOutcome, extraProvidersOutcome] = await Promise.allSettled([
         resilientFetch(`${MANGADEX_API}/manga?${params.toString()}`),
@@ -2450,6 +2589,10 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
       addedFromKiryuu: cached.addedFromKiryuu || 0,
       addedFromWc: cached.addedFromWc || 0,
       addedFromRawkuma: cached.addedFromRawkuma || 0,
+      addedFromKomikcast: cached.addedFromKomikcast || 0,
+      addedFromAsura: cached.addedFromAsura || 0,
+      addedFromComick: cached.addedFromComick || 0,
+      addedFromKlz9: cached.addedFromKlz9 || 0,
       pillId: cached.pillId,
       komikuSlug: cached.komikuSlug || null,
       mkSlug: cached.mkSlug || null,
@@ -2521,6 +2664,10 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
       let addedFromKiryuu = 0;
       let addedFromWc = 0;
       let addedFromRawkuma = 0;
+      let addedFromKomikcast = 0;
+      let addedFromAsura = 0;
+      let addedFromComick = 0;
+      let addedFromKlz9 = 0;
       let matchedPillId = null;
       let matchedKomikuSlug = null;
       let matchedMkSlug = null;
@@ -2546,7 +2693,7 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
           return detail?.chapters || [];
         };
 
-        const [pillTask, komikuTask, shinigamiTask, ikiruTask, mkTask, kiryuuTask, wcTask, rawkumaTask] = await Promise.allSettled([
+        const [pillTask, komikuTask, shinigamiTask, ikiruTask, mkTask, kiryuuTask, wcTask, rawkumaTask, komikcastTask, asuraTask, comickTask, klz9Task] = await Promise.allSettled([
           needsGeneralFill
             ? (async () => {
                 const pid = await resolveMangaPillMatchForDex(id, hintTitle);
@@ -2606,6 +2753,18 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
             : Promise.resolve([]),
           wantsJpFill && !providers.isCircuitOpen('rawkuma.net')
             ? fetchProviderDetailCached('rawkuma', () => resolveNewProviderMatchForDex(id, 'rawkuma', hintTitle))
+            : Promise.resolve([]),
+          wantsIndoFill && !providers.isCircuitOpen('komikcast.bz')
+            ? fetchProviderDetailCached('komikcast', () => resolveNewProviderMatchForDex(id, 'komikcast', hintTitle))
+            : Promise.resolve([]),
+          needsGeneralFill && !providers.isCircuitOpen('asurascans.com')
+            ? fetchProviderDetailCached('asura', () => resolveNewProviderMatchForDex(id, 'asura', hintTitle))
+            : Promise.resolve([]),
+          (wantsIndoFill || needsGeneralFill) && !providers.isCircuitOpen('api.comick.io')
+            ? fetchProviderDetailCached('comick', () => resolveNewProviderMatchForDex(id, 'comick', hintTitle))
+            : Promise.resolve([]),
+          wantsJpFill && !providers.isCircuitOpen('old.klz9.com')
+            ? fetchProviderDetailCached('klz9', () => resolveNewProviderMatchForDex(id, 'klz9', hintTitle))
             : Promise.resolve([])
         ]);
 
@@ -2624,6 +2783,10 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
         const kiryuuChapters = kiryuuTask.status === 'fulfilled' ? (kiryuuTask.value || []) : [];
         const wcChapters = wcTask.status === 'fulfilled' ? (wcTask.value || []) : [];
         const rawkumaChapters = rawkumaTask.status === 'fulfilled' ? (rawkumaTask.value || []) : [];
+        const komikcastChapters = komikcastTask.status === 'fulfilled' ? (komikcastTask.value || []) : [];
+        const asuraChapters = asuraTask.status === 'fulfilled' ? (asuraTask.value || []) : [];
+        const comickChapters = comickTask.status === 'fulfilled' ? (comickTask.value || []) : [];
+        const klz9Chapters = klz9Task.status === 'fulfilled' ? (klz9Task.value || []) : [];
 
         if (
           pillChapters.length > 0 ||
@@ -2633,14 +2796,22 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
           mkChapters.length > 0 ||
           kiryuuChapters.length > 0 ||
           wcChapters.length > 0 ||
-          rawkumaChapters.length > 0
+          rawkumaChapters.length > 0 ||
+          komikcastChapters.length > 0 ||
+          asuraChapters.length > 0 ||
+          comickChapters.length > 0 ||
+          klz9Chapters.length > 0
         ) {
           const merged = mergeHybridChapters(chapters, pillChapters, order, komikuChapters, mkChapters, {
             shinigamiChapters,
             ikiruChapters,
             kiryuuChapters,
             wcChapters,
-            rawkumaChapters
+            rawkumaChapters,
+            komikcastChapters,
+            asuraChapters,
+            comickChapters,
+            klz9Chapters
           });
           chapters = merged.chapters;
           addedFromPill = merged.addedFromPill;
@@ -2651,6 +2822,10 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
           addedFromKiryuu = merged.addedFromKiryuu;
           addedFromWc = merged.addedFromWc;
           addedFromRawkuma = merged.addedFromRawkuma;
+          addedFromKomikcast = merged.addedFromKomikcast;
+          addedFromAsura = merged.addedFromAsura;
+          addedFromComick = merged.addedFromComick;
+          addedFromKlz9 = merged.addedFromKlz9;
           hybridMerged = (
             addedFromPill +
             addedFromKomiku +
@@ -2659,7 +2834,11 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
             addedFromMk +
             addedFromKiryuu +
             addedFromWc +
-            addedFromRawkuma
+            addedFromRawkuma +
+            addedFromKomikcast +
+            addedFromAsura +
+            addedFromComick +
+            addedFromKlz9
           ) > 0;
         }
       }
@@ -2675,6 +2854,10 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
         addedFromKiryuu,
         addedFromWc,
         addedFromRawkuma,
+        addedFromKomikcast,
+        addedFromAsura,
+        addedFromComick,
+        addedFromKlz9,
         pillId: matchedPillId,
         komikuSlug: matchedKomikuSlug,
         mkSlug: matchedMkSlug
@@ -2697,6 +2880,10 @@ app.get('/api/manga/:id/chapters', async (req, res) => {
       addedFromKiryuu: payload.addedFromKiryuu || 0,
       addedFromWc: payload.addedFromWc || 0,
       addedFromRawkuma: payload.addedFromRawkuma || 0,
+      addedFromKomikcast: payload.addedFromKomikcast || 0,
+      addedFromAsura: payload.addedFromAsura || 0,
+      addedFromComick: payload.addedFromComick || 0,
+      addedFromKlz9: payload.addedFromKlz9 || 0,
       pillId: payload.pillId,
       komikuSlug: payload.komikuSlug || null,
       mkSlug: payload.mkSlug || null,
@@ -3327,6 +3514,7 @@ const PROXY_ALLOWED_HOSTS = [
   'shngm.io',
   'ikiru.wtf',
   'ikiru.id',
+  'ikiru.app',
   'wp.com',
   'comick.io',
   'comick.fun',
